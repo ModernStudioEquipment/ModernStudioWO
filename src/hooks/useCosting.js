@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { db } from "../lib/db.js";
+import { priceProduct, cleanSettings, DEFAULT_SETTINGS } from "../lib/costMath.js";
+
+// Until migration 0070 is run, discounts, waste and the shop settings are kept
+// on this computer (and the screen says so), keyed by product id.
+const LOCAL = "mse_costing_local_v1";
+const readLocal = () => { try { return JSON.parse(localStorage.getItem(LOCAL) || "{}"); } catch { return {}; } };
+const writeLocal = (v) => { try { localStorage.setItem(LOCAL, JSON.stringify(v)); } catch { /* private window */ } };
 
 // Costing / margins. Holds the input library (raw materials, labor rates), the
 // costed products, and their recipe lines.
@@ -9,7 +16,8 @@ import { db } from "../lib/db.js";
 // a raw material immediately re-prices every product that uses it, with nothing
 // cached to go stale.
 export function useCosting(enabled) {
-  const [data, setData] = useState({ inputs: [], products: [], lines: [] });
+  const [data, setData] = useState({ inputs: [], products: [], lines: [], settings: null, pricingReady: true });
+  const [local, setLocal] = useState(readLocal);   // { settings, products: { id: { discount, discountKind, wastePct } } }
   const [catalog, setCatalog] = useState([]); // every product ever ordered
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -21,7 +29,7 @@ export function useCosting(enabled) {
         db.getCosting?.(),
         db.getProductCatalog?.(),
       ]);
-      setData(costing || { inputs: [], products: [], lines: [] });
+      setData({ inputs: [], products: [], lines: [], settings: null, pricingReady: true, ...(costing || {}) });
       setCatalog(cat || []);
       setError(null);
     } catch (e) {
@@ -68,19 +76,46 @@ export function useCosting(enabled) {
     [data.lines, inputsById]
   );
 
-  // Total cost, profit and margin for one product.
+  // The shop-wide settings every product is priced with.
+  const settings = useMemo(
+    () => cleanSettings(data.pricingReady ? data.settings || DEFAULT_SETTINGS : local.settings || DEFAULT_SETTINGS),
+    [data.pricingReady, data.settings, local.settings]
+  );
+  // A product with its discount and waste (from the database, or kept locally before 0070).
+  const withPricing = useCallback(
+    (product) => (data.pricingReady ? product : { ...product, ...(local.products?.[product.id] || {}) }),
+    [data.pricingReady, local.products]
+  );
+
+  // Everything about one product's cost and margin: see lib/costMath.js.
   const costOf = useCallback(
     (product) => {
+      const p = withPricing(product);
       const lines = linesFor(product.id);
-      const cost = lines.reduce((n, l) => n + l.cost, 0);
-      const sell = product.sellPrice;
-      const profit = sell == null ? null : sell - cost;
-      // Margin is profit as a share of the SELL price (not markup on cost).
-      const margin = sell == null || sell === 0 ? null : (profit / sell) * 100;
-      return { lines, cost, sell, profit, margin };
+      const r = priceProduct(p, lines, settings);
+      return { ...r, lines, sell: r.list, product: p };
     },
-    [linesFor]
+    [linesFor, settings, withPricing]
   );
+
+  const keepLocal = (fn) => setLocal((cur) => { const next = fn(cur); writeLocal(next); return next; });
+  async function setPricing(id, pricing) {
+    if (data.pricingReady) {
+      try { await db.setProductPricing(id, pricing); await refetch(); return true; }
+      catch (e) { if (!e?.needsMigration) throw e; setData((d) => ({ ...d, pricingReady: false })); }
+    }
+    keepLocal((cur) => ({ ...cur, products: { ...(cur.products || {}), [id]: { ...(cur.products?.[id] || {}), ...pricing } } }));
+    return false;
+  }
+  async function saveSettings(next) {
+    const clean = cleanSettings(next);
+    if (data.pricingReady) {
+      try { await db.saveCostingSettings(clean); await refetch(); return true; }
+      catch (e) { if (!e?.needsMigration) throw e; setData((d) => ({ ...d, pricingReady: false })); }
+    }
+    keepLocal((cur) => ({ ...cur, settings: clean }));
+    return false;
+  }
 
   // How many costed products use a given input — shown when editing its price so
   // you can see the blast radius before changing it.
@@ -105,6 +140,10 @@ export function useCosting(enabled) {
     linesFor,
     costOf,
     usageOf,
+    settings,
+    pricingReady: data.pricingReady,
+    setPricing,
+    saveSettings,
     saveInput: act((p) => db.saveCostInput(p)),
     deleteInput: act((id) => db.deleteCostInput(id)),
     ensureProduct: act((name) => db.ensureProductCost(name)),

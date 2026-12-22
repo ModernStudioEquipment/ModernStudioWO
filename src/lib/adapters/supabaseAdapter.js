@@ -1348,9 +1348,11 @@ export const supabaseAdapter = {
   // it does NOT inherit the board's "1000 newest orders" limit — that cap was
   // hiding ~474 products from the margins screen.
   async getProductCatalog() {
+    // (and how many units of each have been ordered, to weight the average margin)
     const tally = new Map();
+    const units = new Map();
     for (let from = 0; ; from += 1000) {
-      const { data, error } = await supabase.from("items").select("name,dept").range(from, from + 999);
+      const { data, error } = await supabase.from("items").select("name,dept,qty").range(from, from + 999);
       if (error) break;
       for (const r of data || []) {
         const n = (r.name || "").trim();
@@ -1358,12 +1360,15 @@ export const supabaseAdapter = {
         if (!tally.has(n)) tally.set(n, {});
         const t = tally.get(n);
         if (r.dept) t[r.dept] = (t[r.dept] || 0) + 1;
+        const q = parseFloat(String(r.qty ?? "1"));
+        units.set(n, (units.get(n) || 0) + (Number.isFinite(q) && q > 0 ? q : 1));
       }
       if (!data || data.length < 1000) break;
     }
     return [...tally.entries()].map(([name, t]) => ({
       name,
       dept: Object.entries(t).sort((a, b) => b[1] - a[1])[0]?.[0] || "Shop",
+      units: units.get(name) || 0,
     }));
   },
 
@@ -1377,7 +1382,10 @@ export const supabaseAdapter = {
       supabase.from("product_cost_lines").select("*").order("position"),
     ]);
     // Tolerate the tables not existing yet (0050 not run) — the screen shows empty.
-    if (inputs.error || products.error || lines.error) return { inputs: [], products: [], lines: [] };
+    if (inputs.error || products.error || lines.error) return { inputs: [], products: [], lines: [], settings: null, pricingReady: false };
+    // Shop-wide pricing settings (0070). null when that hasn't been run.
+    const set = await supabase.from("costing_settings").select("*").eq("id", 1).maybeSingle();
+    const pricingReady = !set.error;   // (the same migration adds the product columns)
     return {
       inputs: (inputs.data || []).map((r) => ({
         id: r.id, kind: r.kind, name: r.name, unit: r.unit,
@@ -1387,7 +1395,11 @@ export const supabaseAdapter = {
       products: (products.data || []).map((r) => ({
         id: r.id, name: r.name, sku: r.sku || "",
         sellPrice: r.sell_price == null ? null : Number(r.sell_price), note: r.note || "",
+        discount: r.discount == null ? null : Number(r.discount), discountKind: r.discount_kind === "amt" ? "amt" : "pct",
+        wastePct: r.waste_pct == null ? null : Number(r.waste_pct),
       })),
+      settings: set.error || !set.data ? null : { overheadPct: Number(set.data.overhead_pct) || 0, feePct: Number(set.data.fee_pct) || 0, targetMargin: set.data.target_margin == null ? 25 : Number(set.data.target_margin) },
+      pricingReady,
       lines: (lines.data || []).map((r) => ({
         id: r.id, productId: r.product_id, inputId: r.input_id,
         qty: Number(r.qty) || 0, note: r.note || "", position: r.position || 0,
@@ -1433,6 +1445,25 @@ export const supabaseAdapter = {
       .from("product_costs")
       .update({ sell_price: sellPrice === "" || sellPrice == null ? null : Number(sellPrice) })
       .eq("id", id);
+    fail(error);
+  },
+
+  // Discount and waste on one product (0070). Throws with .needsMigration when
+  // those columns aren't there yet, so the screen can keep them locally.
+  async setProductPricing(id, { discount, discountKind, wastePct }) {
+    const num = (v) => (v === "" || v == null ? null : Number(v));
+    const { error } = await supabase.from("product_costs")
+      .update({ discount: num(discount), discount_kind: discountKind === "amt" ? "amt" : "pct", waste_pct: num(wastePct) })
+      .eq("id", id);
+    if (error && /discount|waste_pct|column/i.test(error.message || "")) { const e = new Error("needs 0070"); e.needsMigration = true; throw e; }
+    fail(error);
+  },
+  async saveCostingSettings(s) {
+    const { error } = await supabase.from("costing_settings").upsert({
+      id: 1, overhead_pct: Number(s.overheadPct) || 0, fee_pct: Number(s.feePct) || 0,
+      target_margin: Number(s.targetMargin) || 0, updated_at: new Date().toISOString(),
+    }, { onConflict: "id" });
+    if (error && (isMissingRelation(error) || /costing_settings/i.test(error.message || ""))) { const e = new Error("needs 0070"); e.needsMigration = true; throw e; }
     fail(error);
   },
 

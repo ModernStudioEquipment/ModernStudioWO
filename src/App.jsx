@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Clock, Printer, Plus, Truck, CheckCircle2, AlertTriangle, Hammer,
-  Flag, Check, ArrowRight, ShoppingCart, LogOut, Store, MapPin, Package, X, Bell, ExternalLink, RefreshCw, Pencil, RotateCcw, ChevronsDownUp, ChevronsUpDown, Sun, Moon, MonitorPlay, Layers, ArrowUpDown, ChevronLeft, ChevronRight, PackageSearch, PackageCheck, Trash2, ChevronDown, Bug,
+  Flag, Check, ArrowRight, ShoppingCart, LogOut, Store, MapPin, Package, X, Bell, ExternalLink, RefreshCw, Pencil, RotateCcw, ChevronsDownUp, ChevronsUpDown, Sun, Moon, MonitorPlay, Layers, ArrowUpDown, ChevronLeft, ChevronRight, PackageSearch, PackageCheck, Trash2, ChevronDown, Bug, DollarSign,
 } from "lucide-react";
 import { C, PRI, PRI_CYCLE, PRI_RANK, elapsed, stamp, materialKey, quoteNoteFor, noteTrailOf, whereIsItem, noteAuthorName, blocked, pct, dueLabel, priLabel, effectivePriority, trackingUrl, stagedTooLong, stagedDwellMs, STAGE_LABELS, materialShort, shortLabel } from "./theme.js";
 import { backendMode, db } from "./lib/db.js";
@@ -1105,14 +1105,16 @@ export default function App() {
         </div>
         </div>
         <GlobalSearch orders={orders} locate={orderLocations} onOpen={(id) => setDetailId(id)} onGoToTab={goToTab} key={tab} />
-        {/* Costing & margins is ARCHIVED, not removed: the tab, the hook and the
-            data are all still here and untouched — only the way in is gone. To
-            bring it back, restore this button:
-
-              <button onClick={() => setCostingOpen(true)} title="Costing & margins">
-                <DollarSign size={16} />
-              </button>
-        */}
+        {/* Costing & margins: an icon only, beside the search, so it takes no room from anyone's work */}
+        <button
+          onClick={() => setCostingOpen(true)}
+          title="Costing & margins: what each product costs to make, and what it makes"
+          aria-label="Costing and margins"
+          className="inline-flex items-center shrink-0"
+          style={{ color: "rgba(255,255,255,0.7)", background: "transparent", border: "none", cursor: "pointer", padding: 4 }}
+        >
+          <DollarSign size={16} />
+        </button>
         <button
           onClick={() => setFloorOpen(true)}
           title="Open Floor Control — arrange the shop-floor monitors"

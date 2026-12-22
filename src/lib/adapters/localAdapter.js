@@ -946,16 +946,20 @@ export const localAdapter = {
   // ---- costing / margins ----
   async getProductCatalog() {
     const tally = new Map();
+    const units = new Map();
     read().forEach((o) => (o.items || []).forEach((it) => {
       const n = (it.name || "").trim();
       if (!n) return;
       if (!tally.has(n)) tally.set(n, {});
       const t = tally.get(n);
       if (it.dept) t[it.dept] = (t[it.dept] || 0) + 1;
+      const q = parseFloat(String(it.qty ?? "1"));
+      units.set(n, (units.get(n) || 0) + (Number.isFinite(q) && q > 0 ? q : 1));
     }));
     return [...tally.entries()].map(([name, t]) => ({
       name,
       dept: Object.entries(t).sort((a, b) => b[1] - a[1])[0]?.[0] || "Shop",
+      units: units.get(name) || 0,
     }));
   },
 
@@ -964,7 +968,19 @@ export const localAdapter = {
       inputs: readCost("inputs"),
       products: readCost("products"),
       lines: readCost("lines"),
+      settings: readLS("mse_cost_settings_v1", null),
+      pricingReady: true,
     };
+  },
+  async setProductPricing(id, { discount, discountKind, wastePct }) {
+    const num = (v) => (v === "" || v == null ? null : Number(v));
+    const list = readCost("products");
+    const p = list.find((x) => x.id === id);
+    if (p) Object.assign(p, { discount: num(discount), discountKind: discountKind === "amt" ? "amt" : "pct", wastePct: num(wastePct) });
+    writeCost("products", list);
+  },
+  async saveCostingSettings(s) {
+    writeLS("mse_cost_settings_v1", { overheadPct: Number(s.overheadPct) || 0, feePct: Number(s.feePct) || 0, targetMargin: Number(s.targetMargin) || 0 });
   },
 
   async saveCostInput(p) {
