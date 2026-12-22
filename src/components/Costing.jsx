@@ -258,6 +258,7 @@ function ProductPage({ row, costing, target, onBack }) {
   const product = row.costed;
   const c = row.calc;
   const [busy, setBusy] = useState(false);
+  const [creating, setCreating] = useState(null);   // the kind of new material / labor / cost being made here
   const [err, setErr] = useState("");
   const [saved, setSaved] = useState("");   // "shared" | "local", shown briefly after a change is kept
   const [sell, setSell] = useState(product?.sellPrice ?? "");
@@ -377,15 +378,33 @@ function ProductPage({ row, costing, target, onBack }) {
             )}
             <div className="flex items-center gap-3 flex-wrap" style={{ marginTop: hasLines ? 10 : 0 }}>
               {costing.inputs.length ? (
-                <select value="" onChange={(e) => e.target.value && addLine(e.target.value)} aria-label="Add a material or labor"
+                <select value="" onChange={(e) => { const v = e.target.value; if (!v) return; if (v.startsWith("new:")) setCreating(v.slice(4)); else addLine(v); }} aria-label="Add a material or labor"
                   className="px-3 py-2 outline-none" style={{ border: `1px dashed ${C.blue}`, background: C.blueBg, borderRadius: 999, fontSize: 13.5, fontWeight: 700, color: C.blue, cursor: "pointer", maxWidth: "100%" }}>
-                  <option value="">+ Add a material or labor</option>
+                  <option value="">+ Add one you already have</option>
                   {KINDS.map(({ key, label: l }) => {
                     const list = costing.inputs.filter((i) => i.kind === key);
                     return list.length ? <optgroup key={key} label={l}>{list.map((i) => <option key={i.id} value={i.id}>{i.name} · {usd(i.unitPrice)} per {i.unit}</option>)}</optgroup> : null;
                   })}
+                  <optgroup label="Or make a new one">
+                    <option value="new:material">New material…</option>
+                    <option value="new:labor">New labor rate…</option>
+                    <option value="new:other">New other cost (packaging, shipping, a part bought in)…</option>
+                  </optgroup>
                 </select>
-              ) : <span style={{ fontSize: 13, color: C.gray }}>First add the materials and labor rates the shop pays for, on the "Materials &amp; labor" page.</span>}
+              ) : null}
+              {/* a new one, made right here and put straight on this product */}
+              <span className="inline-flex gap-1.5 flex-wrap">
+                {KINDS.map(({ key, label: l, Icon }) => (
+                  <button key={key} type="button" onClick={() => setCreating(key)} className="inline-flex items-center gap-1 px-3 py-2 rounded-full"
+                    style={{ fontSize: 13, fontWeight: 700, cursor: "pointer", background: C.surface, color: C.inkSoft, border: `1px solid ${C.line}` }}>
+                    <Plus size={13} /><Icon size={13} />New {l.toLowerCase()}
+                  </button>
+                ))}
+              </span>
+              {creating && (
+                <InputEditor input={{ kind: creating, unit: creating === "labor" ? "hr" : "each", unitPrice: "" }} costing={costing}
+                  forProduct={cleanName(row.name)} onSaved={(id) => id && addLine(id)} onClose={() => setCreating(null)} />
+              )}
             </div>
           </Step>
 
@@ -668,7 +687,8 @@ function InputLibrary({ costing }) {
   );
 }
 
-function InputEditor({ input, costing, onClose }) {
+// onSaved(id): when it's made from a product, it's put on that product too (forProduct names it).
+function InputEditor({ input, costing, onClose, onSaved = null, forProduct = "" }) {
   const [f, setF] = useState({
     kind: input.kind || "material", name: input.name || "", unit: input.unit || "each",
     unitPrice: input.unitPrice ?? "", vendor: input.vendor || "", sku: input.sku || "", note: input.note || "",
@@ -687,7 +707,11 @@ function InputEditor({ input, costing, onClose }) {
   const save = async () => {
     if (!f.name.trim() || saving) return;
     setSaving(true); setErr("");
-    try { await costing.saveInput({ ...input, ...f, unitPrice: clamp0(f.unitPrice) || 0, priceChanged }); onClose(); }
+    try {
+      const id = await costing.saveInput({ ...input, ...f, unitPrice: clamp0(f.unitPrice) || 0, priceChanged });
+      onClose();
+      if (onSaved) await onSaved(id);
+    }
     catch (e) { setErr(`Couldn't save: ${e?.message || "try again"}`); }
     finally { setSaving(false); }
   };
@@ -704,7 +728,7 @@ function InputEditor({ input, costing, onClose }) {
     <div data-cost-dialog onClick={onClose} style={{ position: "fixed", inset: 0, background: "rgba(20,28,38,0.45)", display: "flex", alignItems: "flex-start", justifyContent: "center", overflowY: "auto", zIndex: 90, padding: "24px 12px" }}>
       <div role="dialog" aria-label={input.id ? "Edit price" : "Add a price"} onClick={(e) => e.stopPropagation()} style={{ width: 480, maxWidth: "96vw", background: C.concrete, borderRadius: 12, overflow: "hidden" }}>
         <div className="flex items-center gap-2 px-4 py-3 font-bold" style={{ background: C.fill, color: "#fff" }}>
-          <span className="flex-1">{input.id ? "Edit" : "Add"} {f.kind === "labor" ? "a labor rate" : f.kind === "other" ? "a cost" : "a material"}</span>
+          <span className="flex-1">{input.id ? "Edit" : "New"} {f.kind === "labor" ? "labor rate" : f.kind === "other" ? "cost" : "material"}{forProduct ? <span style={{ fontWeight: 500, opacity: 0.8 }}> for {forProduct}</span> : null}</span>
           <button onClick={onClose} aria-label="Close" style={{ background: "none", border: "none", color: "#fff", cursor: "pointer", display: "inline-flex" }}><X size={16} /></button>
         </div>
         <div className="p-4">
@@ -723,7 +747,7 @@ function InputEditor({ input, costing, onClose }) {
           <div className="flex gap-3 mb-3 flex-wrap">
             <div style={{ flex: "1 1 110px" }}>
               <div style={{ ...label, marginBottom: 4 }}>Price</div>
-              <input type="number" inputMode="decimal" step="any" min="0" value={f.unitPrice} onChange={(e) => set("unitPrice", e.target.value)} onKeyDown={(e) => e.key === "Enter" && save()} placeholder="0.00" aria-label="Price" className="w-full px-3 py-2 outline-none" style={inp} />
+              <input type="number" inputMode="decimal" step="any" min="0" value={f.unitPrice} onChange={(e) => set("unitPrice", e.target.value)} onKeyDown={(e) => e.key === "Enter" && save()} placeholder="0.00" aria-label="Price per unit" className="w-full px-3 py-2 outline-none" style={inp} />
             </div>
             <div style={{ flex: "1 1 90px" }}>
               <div style={{ ...label, marginBottom: 4 }}>Per</div>
@@ -738,6 +762,9 @@ function InputEditor({ input, costing, onClose }) {
             <div className="mb-3" style={{ border: `1px solid ${C.high}`, background: C.highBg, borderRadius: 8, padding: "8px 10px", fontSize: 13, color: C.inkSoft }}>
               This changes the cost of <b>{used} product{used === 1 ? "" : "s"}</b>.
             </div>
+          )}
+          {forProduct && !input.id && (
+            <div className="mb-3" style={{ fontSize: 12.5, color: C.gray }}>It's added to this product as 1 {f.unit || "each"} (change how many after), and kept with the other prices so other products can use it too.</div>
           )}
           <div className="mb-4">
             <div style={{ ...label, marginBottom: 4 }}>Notes</div>

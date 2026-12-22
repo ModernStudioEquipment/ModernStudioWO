@@ -127,4 +127,24 @@ describe("the margins screen", () => {
     expect((await db.getCosting()).products.find((x) => x.id === id).sellPrice).toBe(6);
     expect(screen.queryByRole("button", { name: /Use \$/ })).toBeNull();   // on target now: no suggestion
   });
+
+  it("a new material, labor rate or cost can be made right on a product, and it's added to it", async () => {
+    const id = await setUp();
+    render(<Harness />);
+    await openBracket();
+    await screen.findByTestId("breakdown");
+    fireEvent.click(screen.getByRole("button", { name: /New other/ }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toMatch(/New cost for Bracket/);
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Shipping box" } });
+    fireEvent.change(screen.getByLabelText("Price per unit"), { target: { value: "3.25" } });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /^Save$/ })); });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(screen.getByLabelText("How much Shipping box per product")).toBeTruthy());
+    const data = await db.getCosting();
+    const box = data.inputs.find((i) => i.name === "Shipping box");
+    expect(box).toMatchObject({ kind: "other", unitPrice: 3.25 });                          // kept for other products too
+    expect(data.lines.filter((l) => l.productId === id).map((l) => l.inputId)).toContain(box.id);   // and on this one
+    await waitFor(() => expect(breakdown()).toMatch(/Other- \$3\.25/));
+  });
 });
