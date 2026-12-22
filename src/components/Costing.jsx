@@ -19,6 +19,8 @@ import { recall, remember } from "../floor/remember.js";
 const usd = (n) =>
   n == null || isNaN(n) ? "Not set" : `${n < 0 ? "-" : ""}$${Math.abs(Number(n)).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const pctText = (m, dp = 1) => (m == null || isNaN(m) ? "None" : `${m.toFixed(dp)}%`);
+// Shopify names can carry markdown stars ("**Light-Weight** Black ..."): shown without them.
+const cleanName = (s) => String(s || "").replace(/\*\*/g, "").replace(/\s+/g, " ").trim();
 const clamp0 = (v) => (v === "" || v == null ? "" : Math.max(0, Number(v)));
 
 const KINDS = [
@@ -215,7 +217,7 @@ function ProductList({ rows, target, q, setQ, sort, setSort, section, setSection
               style={{ background: "transparent", border: "none", borderTop: i ? `1px solid ${C.line}` : "none", cursor: "pointer", color: C.ink }}>
               <span style={{ color: C.gray, flexShrink: 0 }}><DeptIcon d={r.dept} size={14} /></span>
               <span className="min-w-0 flex-1">
-                <span style={{ display: "block", fontSize: 14, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.name}</span>
+                <span style={{ display: "block", fontSize: 14, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{cleanName(r.name)}</span>
                 <span style={{ fontSize: 12, color: C.gray }}>
                   {r.calc ? <>Costs {usd(r.calc.cost)} · {r.calc.net == null ? "no price yet" : <>sells for {usd(r.calc.net)}{r.calc.discount > 0 ? ` after ${r.calc.discountKind === "amt" ? usd(r.calc.discount) : `${r.calc.discountPct.toFixed(0)}%`} off` : ""}</>}</> : "Not costed yet"}
                   {r.units ? ` · ${Math.round(r.units)} ordered` : ""}
@@ -250,7 +252,7 @@ function Chip({ on, onClick, children }) {
 }
 
 // ---- one product ----------------------------------------------------------------
-const SLICE = { materials: "#4EA3FF", waste: "#A78BFA", labor: "#7DD35B", other: "#F5CE3A", overhead: "#FF8A5C", fees: "#94A3B8", profit: "#22C55E" };
+const SLICE = { materials: "#4EA3FF", waste: "#F472B6", labor: "#A78BFA", other: "#F5CE3A", overhead: "#FF8A5C", fees: "#94A3B8", profit: "#22C55E" };
 
 function ProductPage({ row, costing, target, onBack }) {
   const product = row.costed;
@@ -293,38 +295,103 @@ function ProductPage({ row, costing, target, onBack }) {
     await costing.saveLine({ productId: id, inputId, qty: 1, position: (c?.lines.length || 0) + 1 });
   });
 
+  const hasLines = c ? c.lines.length > 0 : false;
+  const hasPrice = c ? c.list != null : false;
+  const useSuggested = () => {
+    if (c?.priceForTarget == null) return;
+    const v = Math.ceil(c.priceForTarget * 100) / 100;
+    setSell(v);
+    run(async () => { await costing.setSellPrice(product.id, v); setSaved("shared"); });
+  };
+
   return (
     <>
       <button onClick={onBack} className="inline-flex items-center gap-1.5 mb-3" style={{ background: "none", border: "none", color: C.blue, fontWeight: 700, fontSize: 13, cursor: "pointer", padding: 0 }}>
         <ArrowLeft size={14} />All products
       </button>
 
-      <div style={{ ...card, overflow: "hidden" }}>
-        <div className="px-5 py-4 flex items-center gap-3 flex-wrap" style={{ borderBottom: `1px solid ${C.line}` }}>
-          <span style={{ color: C.gray }}><DeptIcon d={row.dept} size={16} /></span>
-          <div className="min-w-0" style={{ flex: "1 1 200px" }}>
-            <div style={{ fontSize: 18, fontWeight: 800, lineHeight: 1.25 }}>{row.name}</div>
-            {row.units ? <div style={{ fontSize: 12.5, color: C.gray }}>{Math.round(row.units)} ordered so far</div> : null}
-          </div>
-          {product && (
-            <div className="flex items-center gap-4 flex-wrap">
-              <Big label="Costs" value={usd(c.cost)} />
-              <Big label="Profit" value={usd(c.profit)} color={c.profit != null && c.profit < 0 ? C.rush : C.ink} />
-              <div><div style={label}>Margin</div><MarginPill m={c.margin} target={target} big /></div>
-            </div>
-          )}
+      {/* ---- the product, and where it stands ---- */}
+      <div className="px-5 py-4 mb-4 flex items-center gap-4 flex-wrap" style={card}>
+        <span style={{ color: C.gray }}><DeptIcon d={row.dept} size={18} /></span>
+        <div className="min-w-0" style={{ flex: "1 1 220px" }}>
+          <div style={{ fontSize: 19, fontWeight: 800, lineHeight: 1.25 }}>{cleanName(row.name)}</div>
+          <div style={{ fontSize: 13, color: C.gray }}>{row.dept === "Shop" ? "Metal" : row.dept}{row.units ? ` · ${Math.round(row.units)} ordered so far` : ""}</div>
         </div>
-
-        {!product ? (
-          <div className="px-5 py-8 text-center">
-            <div style={{ fontSize: 14, color: C.gray, marginBottom: 12 }}>This product hasn't been costed yet. Add what it takes to make it, and a price, and its margin appears.</div>
-            <Btn kind="dark" onClick={start} disabled={busy}><Plus size={13} />{busy ? "Starting…" : "Start costing it"}</Btn>
-            {err && <div style={{ color: C.rush, fontWeight: 700, fontSize: 13, marginTop: 10 }}>{err}</div>}
+        {product && (
+          <div className="flex items-center gap-5 flex-wrap">
+            <Big label="Costs to make" value={usd(c.cost)} />
+            {hasPrice ? (
+              <>
+                <Big label="Profit each" value={usd(c.profit)} color={c.profit < 0 ? C.rush : C.ink} />
+                <div><div style={label}>Margin</div><MarginPill m={c.margin} target={target} big /></div>
+              </>
+            ) : (
+              <span style={{ fontSize: 13, fontWeight: 800, color: C.high, background: C.highBg, borderRadius: 999, padding: "6px 12px" }}>Needs a price</span>
+            )}
           </div>
-        ) : (
-          <>
-            {/* the three things people change */}
-            <div className="px-5 py-4 flex flex-wrap gap-4 items-end" style={{ borderBottom: `1px solid ${C.line}` }}>
+        )}
+      </div>
+
+      {!product ? (
+        <div className="px-5 py-8 text-center" style={card}>
+          <div style={{ fontSize: 15, fontWeight: 800, marginBottom: 4 }}>Not costed yet</div>
+          <div style={{ fontSize: 14, color: C.gray, marginBottom: 14 }}>You'll add what it takes to make one, then its price, and its margin appears.</div>
+          <Btn kind="dark" onClick={start} disabled={busy}><Plus size={13} />{busy ? "Starting…" : "Start costing it"}</Btn>
+          {err && <div style={{ color: C.rush, fontWeight: 700, fontSize: 13, marginTop: 10 }}>{err}</div>}
+        </div>
+      ) : (
+        <div className="grid gap-4">
+          {/* ---- 1. what it takes to make one ---- */}
+          <Step n={1} done={hasLines} title="What it takes to make one" hint="Add each material it uses and the labor time, for one product."
+            right={hasLines ? <span style={{ fontSize: 13, color: C.gray }}>Costs to make <b style={{ color: C.ink, fontFamily: "ui-monospace,monospace" }}>{usd(c.cost)}</b></span> : null}>
+            {c.lines.map((l, i) => (
+              <div key={l.id} className="flex items-center gap-2 py-2.5 flex-wrap" style={{ borderTop: i ? `1px solid ${C.line}` : "none" }}>
+                <span className="min-w-0" style={{ flex: "1 1 180px", fontSize: 14 }}>
+                  {l.input ? <b style={{ fontWeight: 700 }}>{l.input.name}</b> : <span style={{ color: C.rush }}>A deleted material</span>}
+                  {l.input && <span style={{ display: "block", color: C.gray, fontSize: 12.5 }}>{usd(l.input.unitPrice)} per {l.input.unit} · {KINDS.find((k) => k.key === l.input.kind)?.label || "Other"}</span>}
+                </span>
+                <QtyInput line={l} onSave={(qty) => run(() => costing.saveLine({ ...l, qty }))} />
+                <span style={{ width: 34, fontSize: 12.5, color: C.gray }}>{l.input?.unit || ""}</span>
+                <span style={{ width: 80, textAlign: "right", fontFamily: "ui-monospace,monospace", fontWeight: 700, fontSize: 14 }}>{usd(l.cost)}</span>
+                <button onClick={() => run(() => costing.deleteLine(l.id))} aria-label={`Remove ${l.input?.name || "this line"}`} title="Remove" style={{ color: C.gray, background: "none", border: "none", cursor: "pointer", padding: 4 }}>
+                  <Trash2 size={15} />
+                </button>
+              </div>
+            ))}
+            {/* what's added on top of the list, so the total adds up in front of you */}
+            {hasLines && (c.waste > 0 || c.overhead > 0) && (
+              <div style={{ borderTop: `1px solid ${C.line}`, paddingTop: 8, marginTop: 2, fontSize: 13.5 }}>
+                {[["Materials and labor", c.materialsBase + c.labor + c.other, ""],
+                  ...(c.waste > 0 ? [["Material waste", c.waste, `(${Number(c.product?.wastePct || 0)}%, set in step 2)`]] : []),
+                  ...(c.overhead > 0 ? [["Shop overhead", c.overhead, `(${costing.settings.overheadPct}%, set in Settings)`]] : [])].map(([n, v, note]) => (
+                  <div key={n} className="flex items-baseline gap-2 py-0.5" style={{ color: C.gray }}>
+                    <span className="flex-1">{n} <span style={{ fontSize: 12 }}>{note}</span></span>
+                    <span style={{ fontFamily: "ui-monospace,monospace" }}>{n === "Materials and labor" ? usd(v) : `+ ${usd(v)}`}</span>
+                  </div>
+                ))}
+                <div className="flex items-baseline gap-2 py-1" style={{ fontWeight: 800 }}>
+                  <span className="flex-1">Costs to make one</span>
+                  <span style={{ fontFamily: "ui-monospace,monospace" }}>{usd(c.cost)}</span>
+                </div>
+              </div>
+            )}
+            <div className="flex items-center gap-3 flex-wrap" style={{ marginTop: hasLines ? 10 : 0 }}>
+              {costing.inputs.length ? (
+                <select value="" onChange={(e) => e.target.value && addLine(e.target.value)} aria-label="Add a material or labor"
+                  className="px-3 py-2 outline-none" style={{ border: `1px dashed ${C.blue}`, background: C.blueBg, borderRadius: 999, fontSize: 13.5, fontWeight: 700, color: C.blue, cursor: "pointer", maxWidth: "100%" }}>
+                  <option value="">+ Add a material or labor</option>
+                  {KINDS.map(({ key, label: l }) => {
+                    const list = costing.inputs.filter((i) => i.kind === key);
+                    return list.length ? <optgroup key={key} label={l}>{list.map((i) => <option key={i.id} value={i.id}>{i.name} · {usd(i.unitPrice)} per {i.unit}</option>)}</optgroup> : null;
+                  })}
+                </select>
+              ) : <span style={{ fontSize: 13, color: C.gray }}>First add the materials and labor rates the shop pays for, on the "Materials &amp; labor" page.</span>}
+            </div>
+          </Step>
+
+          {/* ---- 2. price it ---- */}
+          <Step n={2} done={hasPrice} title="Price it" hint="What you sell one for. Add a discount if it often sells for less, and waste for offcuts and scrap.">
+            <div className="flex flex-wrap gap-4 items-end">
               <Field label="Price">
                 <Box prefix="$"><Num value={sell} onChange={setSell} onBlur={keepSell} aria="Price" placeholder="0.00" width={100} /></Box>
               </Field>
@@ -344,61 +411,57 @@ function ProductPage({ row, costing, target, onBack }) {
               <Field label="Material waste">
                 <Box suffix="%"><Num value={waste} onChange={setWaste} onBlur={() => keepPricing()} aria="Material waste percent" placeholder="0" width={56} /></Box>
               </Field>
-              <div style={{ fontSize: 12.5, minHeight: 18, paddingBottom: 10 }} aria-live="polite">
+              <div style={{ fontSize: 12.5, minHeight: 18, paddingBottom: 12 }} aria-live="polite">
                 {err ? <span style={{ color: C.rush, fontWeight: 700 }}>{err}</span>
                   : saved === "shared" ? <span style={{ color: C.green, fontWeight: 700 }}><Check size={13} style={{ display: "inline", verticalAlign: -2 }} /> Saved</span>
                   : saved === "local" ? <span style={{ color: C.high, fontWeight: 700 }}>Kept on this computer for now</span> : null}
               </div>
             </div>
+            {hasLines && c.priceForTarget != null && (!hasPrice || c.belowTarget) && (
+              <div className="mt-3 flex items-center gap-3 flex-wrap" style={{ background: C.blueBg, borderRadius: 10, padding: "10px 12px" }}>
+                <span style={{ fontSize: 14, color: C.inkSoft, flex: "1 1 220px" }}>
+                  {hasPrice ? "Under your target. " : ""}To make your <b>{target}%</b> target{c.discount > 0 ? " after the discount" : ""}, price it at <b>{usd(Math.ceil(c.priceForTarget * 100) / 100)}</b>.
+                </span>
+                <Btn kind="dark" onClick={useSuggested}><Check size={13} />Use {usd(Math.ceil(c.priceForTarget * 100) / 100)}</Btn>
+              </div>
+            )}
+          </Step>
 
-            <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))" }}>
-              <div className="px-5 py-4">
-                <div style={{ ...label, marginBottom: 10 }}>Where the money goes</div>
+          {/* ---- 3. what it makes ---- */}
+          <Step n={3} done={hasPrice && hasLines} title="What it makes" hint={hasPrice ? "From the price down to the profit on each one." : "Give it a price in step 2 to see this."}>
+            {hasPrice ? (
+              <div className="grid gap-5" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))" }}>
                 <Breakdown c={c} settings={costing.settings} />
-              </div>
-              <div className="px-5 py-4">
-                <div style={{ ...label, marginBottom: 10 }}>Pricing help</div>
-                <Advice c={c} target={target} />
-              </div>
-            </div>
-
-            <div className="px-5 py-4" style={{ borderTop: `1px solid ${C.line}` }}>
-              <div className="flex items-center mb-2 gap-2 flex-wrap">
-                <div style={label}>What it takes to make one</div>
-                <span className="ml-auto" style={{ fontSize: 12.5, color: C.gray }}>{c.lines.length ? `${usd(c.materialsBase + c.labor + c.other)} before waste and overhead` : ""}</span>
-              </div>
-              {!c.lines.length && <div style={{ fontSize: 13, color: C.gray, marginBottom: 8 }}>Nothing yet. Add the materials and labor it takes.</div>}
-              {c.lines.map((l) => (
-                <div key={l.id} className="flex items-center gap-2 py-2 flex-wrap" style={{ borderTop: `1px solid ${C.line}` }}>
-                  <span className="min-w-0" style={{ flex: "1 1 180px", fontSize: 14 }}>
-                    {l.input ? l.input.name : <span style={{ color: C.rush }}>A deleted material</span>}
-                    {l.input && <span style={{ color: C.gray, fontSize: 12.5 }}> · {usd(l.input.unitPrice)} per {l.input.unit}</span>}
-                  </span>
-                  <QtyInput line={l} onSave={(qty) => run(() => costing.saveLine({ ...l, qty }))} />
-                  <span style={{ width: 34, fontSize: 12.5, color: C.gray }}>{l.input?.unit || ""}</span>
-                  <span style={{ width: 80, textAlign: "right", fontFamily: "ui-monospace,monospace", fontWeight: 700, fontSize: 14 }}>{usd(l.cost)}</span>
-                  <button onClick={() => run(() => costing.deleteLine(l.id))} aria-label={`Remove ${l.input?.name || "this line"}`} title="Remove" style={{ color: C.gray, background: "none", border: "none", cursor: "pointer", padding: 4 }}>
-                    <Trash2 size={15} />
-                  </button>
+                <div>
+                  <div style={{ ...label, marginBottom: 8 }}>Good to know</div>
+                  <Advice c={c} target={target} />
                 </div>
-              ))}
-              <div className="mt-3 flex items-center gap-3 flex-wrap">
-                {costing.inputs.length ? (
-                  <select value="" onChange={(e) => e.target.value && addLine(e.target.value)} aria-label="Add a material or labor"
-                    className="px-3 py-2 outline-none" style={{ ...card, borderRadius: 999, fontSize: 13, fontWeight: 700, color: C.inkSoft, cursor: "pointer", maxWidth: "100%" }}>
-                    <option value="">+ Add a material or labor</option>
-                    {KINDS.map(({ key, label: l }) => {
-                      const list = costing.inputs.filter((i) => i.kind === key);
-                      return list.length ? <optgroup key={key} label={l}>{list.map((i) => <option key={i.id} value={i.id}>{i.name} · {usd(i.unitPrice)} per {i.unit}</option>)}</optgroup> : null;
-                    })}
-                  </select>
-                ) : <span style={{ fontSize: 13, color: C.gray }}>Add materials and labor rates under "Materials &amp; labor" first.</span>}
               </div>
-            </div>
-          </>
-        )}
-      </div>
+            ) : (
+              <div style={{ fontSize: 14, color: C.gray }}>It costs <b style={{ color: C.ink }}>{usd(c.cost)}</b> to make. Once it has a price, this shows the profit and margin.</div>
+            )}
+          </Step>
+        </div>
+      )}
     </>
+  );
+}
+
+// One step of costing a product: a number (a tick once it's done), what to do, and the work.
+function Step({ n, done, title, hint, right = null, children }) {
+  return (
+    <section style={{ ...card, padding: "16px 20px" }} aria-label={`Step ${n}: ${title}`}>
+      <div className="flex items-start gap-3 mb-3">
+        <span aria-hidden="true" style={{ flexShrink: 0, width: 30, height: 30, borderRadius: 999, display: "inline-flex", alignItems: "center", justifyContent: "center", fontWeight: 800, fontSize: 14,
+          background: done ? C.green : C.fill, color: "#fff" }}>{done ? <Check size={16} /> : n}</span>
+        <div className="min-w-0 flex-1">
+          <div style={{ fontSize: 16, fontWeight: 800, lineHeight: 1.3 }}>{title}</div>
+          <div style={{ fontSize: 13, color: C.gray, marginTop: 1 }}>{hint}</div>
+        </div>
+        {right}
+      </div>
+      {children}
+    </section>
   );
 }
 function Big({ label: l, value, color }) {
@@ -447,8 +510,10 @@ function Breakdown({ c, settings }) {
     ["Profit", Math.max(0, c.profit || 0), SLICE.profit],
   ].filter((p) => p[1] > 0);
   const whole = parts.reduce((t, p) => t + p[1], 0);
-  const row = (name, value, { minus = false, total = false, note = "", color } = {}) => (
+  // (each line that's in the bar has a dot of its colour, so the bar reads like a key)
+  const row = (name, value, { minus = false, total = false, note = "", color, dot } = {}) => (
     <div key={name} className="flex items-baseline gap-2 py-1.5" style={{ borderTop: total ? `1px solid ${C.line}` : "none", fontWeight: total ? 800 : 500, fontSize: 14 }}>
+      <span style={{ width: 9, height: 9, borderRadius: 3, flexShrink: 0, alignSelf: "center", background: dot || "transparent" }} />
       <span className="flex-1 min-w-0">{name}{note && <span style={{ color: C.gray, fontWeight: 500, fontSize: 12 }}> {note}</span>}</span>
       <span style={{ fontFamily: "ui-monospace,monospace", color: color || (minus ? C.gray : C.ink) }}>
         {value == null ? "Not set" : `${minus && value ? "- " : ""}${usd(minus ? Math.abs(value) : value)}`}
@@ -464,14 +529,14 @@ function Breakdown({ c, settings }) {
       )}
       {row("Price", c.list)}
       {c.discount > 0 && row("Discount", c.discount, { minus: true, note: c.discountKind === "amt" ? "" : `(${c.discountPct.toFixed(1)}%)` })}
-      {(c.discount > 0 || settings.feePct > 0) && row("Customer pays", c.net, { total: true })}
-      {settings.feePct > 0 && row("Card and platform fees", c.fees, { minus: true, note: `(${settings.feePct}%)` })}
-      {row("Materials", c.materialsBase, { minus: true })}
-      {c.waste > 0 && row("Material waste", c.waste, { minus: true, note: `(${Number(c.product?.wastePct || 0)}%)` })}
-      {c.labor > 0 && row("Labor", c.labor, { minus: true })}
-      {c.other > 0 && row("Other", c.other, { minus: true })}
-      {settings.overheadPct > 0 && row("Shop overhead", c.overhead, { minus: true, note: `(${settings.overheadPct}%)` })}
-      {row("Profit", c.profit, { total: true, color: c.profit == null ? C.gray : c.profit < 0 ? C.rush : C.green })}
+      {c.discount > 0 && row("Customer pays", c.net, { total: true })}
+      {settings.feePct > 0 && row("Card and platform fees", c.fees, { minus: true, note: `(${settings.feePct}%)`, dot: SLICE.fees })}
+      {(c.materialsBase > 0 || (!c.labor && !c.other)) && row("Materials", c.materialsBase, { minus: true, dot: SLICE.materials })}
+      {c.waste > 0 && row("Material waste", c.waste, { minus: true, note: `(${Number(c.product?.wastePct || 0)}%)`, dot: SLICE.waste })}
+      {c.labor > 0 && row("Labor", c.labor, { minus: true, dot: SLICE.labor })}
+      {c.other > 0 && row("Other", c.other, { minus: true, dot: SLICE.other })}
+      {settings.overheadPct > 0 && row("Shop overhead", c.overhead, { minus: true, note: `(${settings.overheadPct}%)`, dot: SLICE.overhead })}
+      {row("Profit", c.profit, { total: true, color: c.profit == null ? C.gray : c.profit < 0 ? C.rush : C.green, dot: c.profit > 0 ? SLICE.profit : undefined })}
       <div className="flex gap-4 pt-1 flex-wrap" style={{ fontSize: 12.5, color: C.gray }}>
         <span>Margin <b style={{ color: TONE[tone(c.margin, settings.targetMargin)].c }}>{pctText(c.margin)}</b></span>
         <span>Markup on cost <b style={{ color: C.inkSoft }}>{pctText(c.markup)}</b></span>
@@ -497,8 +562,9 @@ function Advice({ c, target }) {
   else items.push(["good", <>It makes your <b>{target}%</b> target. The lowest price that still does is <b>{usd(c.priceForTarget)}</b>.</>]);
   items.push([c.profit < 0 ? "bad" : "none", <>It breaks even at <b>{usd(c.breakEven)}</b>{c.profit < 0 ? ": it's losing money now." : "."}</>]);
   if (c.discount > 0 && c.listMargin != null && c.margin != null) items.push(["none", <>The discount takes the margin from <b>{c.listMargin.toFixed(1)}%</b> to <b>{c.margin.toFixed(1)}%</b>.</>]);
-  if (c.maxDiscountPct > 0) items.push(["none", <>It can take up to <b>{c.maxDiscountPct.toFixed(0)}%</b> off ({usd((c.list * c.maxDiscountPct) / 100)}) and still make the target.</>]);
-  else if (c.maxDiscountPct === 0) items.push(["none", <>There's no room for a discount: even at full price it's under the target.</>]);
+  if (c.maxDiscountPct >= 1) items.push(["none", <>It can take up to <b>{c.maxDiscountPct.toFixed(0)}%</b> off ({usd((c.list * c.maxDiscountPct) / 100)}) and still make the target.</>]);
+  else if (c.maxDiscountPct != null && c.belowTarget) items.push(["none", <>There's no room for a discount: even at full price it's under the target.</>]);
+  else if (c.maxDiscountPct != null) items.push(["none", <>It's right at the target, so any discount takes it under.</>]);
   return (
     <div className="grid gap-2">
       {items.map(([t, text], i) => (

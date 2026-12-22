@@ -105,4 +105,26 @@ describe("the margins screen", () => {
     expect(await screen.findByTestId("breakdown")).toBeTruthy();
     expect(screen.getByRole("button", { name: /All products/ })).toBeTruthy();
   });
+
+  it("three numbered steps, ticked as they're done, and one tap uses the price that hits the target", async () => {
+    const sew = await db.saveCostInput({ kind: "labor", name: "Sewing", unit: "Hr", unitPrice: 4.5 });
+    const id = await db.ensureProductCost("**Light-Weight** Cover");
+    await db.saveCostLine({ productId: id, inputId: sew, qty: 1, position: 1 });
+    function Two() {
+      const costing = useCosting(true);
+      return <Costing costing={costing} productNames={[{ name: "**Light-Weight** Cover", dept: "Sewing", units: 4 }]} onClose={() => {}} />;
+    }
+    render(<Two />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Light-Weight Cover/ }));   // shown without the stars
+    const step = (n) => screen.getByRole("region", { name: new RegExp(`^Step ${n}`) });
+    await waitFor(() => expect(step(1)).toBeTruthy());
+    expect(step(1).querySelector("svg")).toBeTruthy();                   // 1 is done: it has a tick, not a number
+    expect(step(2).textContent).toMatch(/^2Price it/);                   // 2 isn't yet
+    expect(step(3).textContent).toMatch(/Give it a price in step 2/);
+    expect(step(2).textContent).toMatch(/To make your 25% target, price it at \$6\.00/);   // 4.50 / 0.75
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /Use \$6\.00/ })); });
+    await waitFor(() => expect(screen.getByTestId("breakdown").textContent).toMatch(/Profit\$1\.50/));
+    expect((await db.getCosting()).products.find((x) => x.id === id).sellPrice).toBe(6);
+    expect(screen.queryByRole("button", { name: /Use \$/ })).toBeNull();   // on target now: no suggestion
+  });
 });
