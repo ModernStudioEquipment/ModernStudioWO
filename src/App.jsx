@@ -53,7 +53,9 @@ export default function App() {
   const board = useOrders(authed);
   const wo = useWorkOrders(authed);
   const undoer = useUndo();
-  const [costingOpen, setCostingOpen] = useState(false); // full-screen costing / margins world
+  // full-screen costing / margins world; kept for this browser tab, so a refresh reopens it
+  const [costingOpen, setCostingOpenRaw] = useState(() => recall("mse_cost_open") === "1");
+  const setCostingOpen = (on) => { remember("mse_cost_open", on ? "1" : ""); setCostingOpenRaw(on); };
   const stock = useStockNotices(authed);
   // Repair tickets (Repairs tab). Office only: the CNC lead login never sees them.
   const repairs = useRepairs(authed && auth.role !== "cnc");

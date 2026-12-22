@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, act, cleanup } from "@testing-library/react";
 import React from "react";
 import Costing from "../components/Costing.jsx";
 import { useCosting } from "../hooks/useCosting.js";
@@ -9,10 +9,10 @@ import { db } from "../lib/db.js";
 // give it a discount, and watch the margin follow.
 function Harness() {
   const costing = useCosting(true);
-  return <Costing costing={costing} productNames={[{ name: "Bracket", dept: "Shop", units: 12 }]} onClose={() => {}} />;
+  return <Costing costing={costing} productNames={[{ name: "Bracket", dept: "Shop", units: 12 }, { name: "Cart", dept: "Shop", units: 3 }]} onClose={() => {}} />;
 }
 
-beforeEach(() => localStorage.clear());
+beforeEach(() => { localStorage.clear(); sessionStorage.clear(); });
 
 async function setUp() {
   const steel = await db.saveCostInput({ kind: "material", name: "Steel", unit: "ft", unitPrice: 4 });
@@ -23,56 +23,86 @@ async function setUp() {
   await db.setProductSellPrice(id, 100);
   return id;
 }
+const breakdown = () => screen.getByTestId("breakdown").textContent;
+const openBracket = async () => fireEvent.click(await screen.findByRole("button", { name: /^Bracket/ }));
 
 describe("the margins screen", () => {
   it("a discount on a product comes off what the customer pays, and the margin follows", async () => {
     const id = await setUp();
     render(<Harness />);
-    fireEvent.click(await screen.findByRole("button", { name: /Products/ }));
-    fireEvent.click(await screen.findByRole("button", { name: /Bracket/ }));
-    const breakdown = await screen.findByTestId("breakdown");
-    expect(breakdown.textContent).toMatch(/Customer pays\$100\.00/);
-    expect(breakdown.textContent).toMatch(/Profit\$40\.00/);
-    expect(breakdown.textContent).toMatch(/Margin 40\.0%/);
+    await openBracket();
+    await screen.findByTestId("breakdown");
+    expect(breakdown()).toMatch(/Price\$100\.00/);
+    expect(breakdown()).toMatch(/Profit\$40\.00/);
+    expect(breakdown()).toMatch(/Margin 40\.0%/);
 
     fireEvent.change(screen.getByLabelText("Discount"), { target: { value: "10" } });
     await act(async () => { fireEvent.blur(screen.getByLabelText("Discount")); });
-    await waitFor(() => expect(screen.getByTestId("breakdown").textContent).toMatch(/Discount \(10\.0%\)- \$10\.00/));
-    expect(screen.getByTestId("breakdown").textContent).toMatch(/Customer pays\$90\.00/);
-    expect(screen.getByTestId("breakdown").textContent).toMatch(/Margin 33\.3%/);
-    expect(screen.getByText(/This discount takes the margin from 40\.0% to 33\.3%/)).toBeTruthy();
+    await waitFor(() => expect(breakdown()).toMatch(/Discount \(10\.0%\)- \$10\.00/));
+    expect(breakdown()).toMatch(/Customer pays\$90\.00/);
+    expect(breakdown()).toMatch(/Margin 33\.3%/);
+    expect(document.body.textContent).toMatch(/The discount takes the margin from 40\.0% to 33\.3%/);
     expect(screen.getByText(/Saved/)).toBeTruthy();
-    // kept with the product
-    const p = (await db.getCosting()).products.find((x) => x.id === id);
-    expect(p).toMatchObject({ discount: 10, discountKind: "pct" });
+    expect((await db.getCosting()).products.find((x) => x.id === id)).toMatchObject({ discount: 10, discountKind: "pct" });
 
     // the same as dollars off
     fireEvent.change(screen.getByLabelText("Discount"), { target: { value: "15" } });
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Discount in dollars" })); });
-    await waitFor(() => expect(screen.getByTestId("breakdown").textContent).toMatch(/Customer pays\$85\.00/));
+    await waitFor(() => expect(breakdown()).toMatch(/Customer pays\$85\.00/));
   });
 
-  it("the shop settings change every margin, and the target says what to charge", async () => {
+  it("a negative price is refused, and a quantity changed elsewhere shows its new value", async () => {
+    const id = await setUp();
+    render(<Harness />);
+    await openBracket();
+    await screen.findByTestId("breakdown");
+    fireEvent.change(screen.getByLabelText("Price"), { target: { value: "-20" } });
+    await act(async () => { fireEvent.blur(screen.getByLabelText("Price")); });
+    await waitFor(async () => expect((await db.getCosting()).products.find((x) => x.id === id).sellPrice).toBe(0));
+    const line = (await db.getCosting()).lines.find((l) => l.qty === 10);
+    // someone else changes it, in another tab (which tells this one, as the demo does)
+    await act(async () => {
+      await db.saveCostLine({ ...line, qty: 12 });
+      const other = new BroadcastChannel("mse_orders");
+      other.postMessage("changed");
+      other.close();
+    });
+    await waitFor(() => expect(screen.getByLabelText("How much Steel per product").value).toBe("12"));
+  });
+
+  it("the shop settings change every margin, and pricing help says what to charge", async () => {
     await setUp();
     render(<Harness />);
-    fireEvent.click(await screen.findByRole("button", { name: /Pricing settings/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Settings/ }));
     fireEvent.change(screen.getByLabelText("Target margin"), { target: { value: "50" } });
     fireEvent.change(screen.getByLabelText("Shop overhead"), { target: { value: "10" } });
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: /Save settings/ })); });
     expect(await screen.findByText("Saved for everyone")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: /Products/ }));
-    fireEvent.click(await screen.findByRole("button", { name: /Bracket/ }));
-    const b = await screen.findByTestId("breakdown");
-    expect(b.textContent).toMatch(/Shop overhead \(10% of direct cost\)- \$6\.00/);
-    expect(b.textContent).toMatch(/Margin 34\.0%/);                         // (100 - 66) / 100
-    expect(screen.getByText(/list it at/).textContent).toMatch(/\$132\.00/);  // 66 / (1 - 0.5)
+    fireEvent.click(screen.getByRole("button", { name: /^Products/ }));
+    await openBracket();
+    await screen.findByTestId("breakdown");
+    expect(breakdown()).toMatch(/Shop overhead \(10%\)- \$6\.00/);
+    expect(breakdown()).toMatch(/Margin 34\.0%/);                                // (100 - 66) / 100
+    expect(document.body.textContent).toMatch(/To make your 50% target, price it at \$132\.00/);   // 66 / (1 - 0.5)
   });
 
-  it("the overview is honest about averages: typical and by sales", async () => {
+  it("the summary on top: typical margin, under target, and how many are costed", async () => {
     await setUp();
     render(<Harness />);
     expect(await screen.findByText("Typical margin")).toBeTruthy();
-    expect(screen.getByText("Margin by sales")).toBeTruthy();
-    await waitFor(() => expect(screen.getAllByText("40.0%").length).toBeGreaterThanOrEqual(2));
+    await waitFor(() => expect(screen.getByText(/Margin by sales: 40\.0%/)).toBeTruthy());
+    expect(screen.getByText("Under your 25% target")).toBeTruthy();
+    expect(document.body.textContent).toMatch(/Costed1 of 2/);
+  });
+
+  it("a refresh comes back to the same product", async () => {
+    await setUp();
+    render(<Harness />);
+    await openBracket();
+    await screen.findByTestId("breakdown");
+    cleanup();                       // the page goes away, as on a refresh
+    render(<Harness />);
+    expect(await screen.findByTestId("breakdown")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /All products/ })).toBeTruthy();
   });
 });

@@ -1,54 +1,77 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { ArrowLeft, Plus, Trash2, Search, Package, Wrench, DollarSign, Check, Download, Settings2, AlertTriangle, Target } from "lucide-react";
-import { summarize, marginsCsv } from "../lib/costMath.js";
+import { ArrowLeft, Plus, Trash2, Search, Package, Wrench, DollarSign, Check, Download, Settings2, AlertTriangle, ChevronRight, X } from "lucide-react";
 import { C, stamp } from "../theme.js";
-import { Btn, Empty, InlineMenu, DeptIcon } from "./ui.jsx";
+import { Btn, DeptIcon } from "./ui.jsx";
+import { summarize, marginsCsv } from "../lib/costMath.js";
+import { recall, remember } from "../floor/remember.js";
+
+// Costing & margins: what each product costs to make, and what it makes.
+//
+// Three pages, and that's all: Products (a short summary, then every product),
+// Materials & labor (the prices everything is built from), and Settings (the
+// shop's target margin, overhead and card fees). A product opens to one page
+// with its price, discount and waste at the top, where the money goes below,
+// and what it takes to make. All the arithmetic is in lib/costMath.js.
+//
+// Where you are (page, product, department, sort) is kept for this browser tab,
+// so a refresh puts you back on the same product.
 
 const usd = (n) =>
   n == null || isNaN(n) ? "Not set" : `${n < 0 ? "-" : ""}$${Math.abs(Number(n)).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const pctText = (m, dp = 1) => (m == null || isNaN(m) ? "None" : `${m.toFixed(dp)}%`);
+const clamp0 = (v) => (v === "" || v == null ? "" : Math.max(0, Number(v)));
 
 const KINDS = [
   { key: "material", label: "Material", Icon: Package },
   { key: "labor", label: "Labor", Icon: Wrench },
   { key: "other", label: "Other", Icon: DollarSign },
 ];
-
-// Departments double as the product sections — a product belongs to whoever makes
-// it. Shop is labelled "Metal" here because that's what the shop calls the work.
+// Departments double as the sections: a product belongs to whoever makes it.
 const SECTIONS = [
   { dept: "Shop", label: "Metal" },
   { dept: "Sewing", label: "Sewing" },
   { dept: "CNC", label: "CNC" },
   { dept: "Saw", label: "Saw" },
 ];
-
-// Slice colours for the cost breakdown — the floor accents, which stay legible in
-// both light and dark.
-const SLICE = ["#4EA3FF", "#7DD35B", "#FFB224", "#F472B6", "#A78BFA", "#FF8A5C", "#2DD4BF", "#F5CE3A"];
-
-// Blunt on purpose: the point of this screen is spotting what isn't making money.
-// Red loses money, amber is under the shop's target margin, green makes it.
-let TARGET = 25;
-const marginColor = (m) => (m == null ? C.gray : m < 0 ? C.rush : m < TARGET ? C.high : C.green);
-
 const SORTS = [
-  { value: "margin_desc", label: "Highest margin" },
-  { value: "margin_asc", label: "Lowest margin" },
-  { value: "cost_desc", label: "Costs the most" },
-  { value: "units_desc", label: "Sells the most" },
-  { value: "name", label: "Name (A to Z)" },
+  { value: "margin_asc", label: "Lowest margin first" },
+  { value: "margin_desc", label: "Highest margin first" },
+  { value: "units_desc", label: "Best sellers first" },
+  { value: "name", label: "Name, A to Z" },
 ];
+const PAGES = [["products", "Products"], ["inputs", "Materials & labor"], ["settings", "Settings"]];
+
+// Red loses money, amber is under the shop's target, green makes it.
+const tone = (m, target) => (m == null ? "none" : m < 0 ? "bad" : m < target ? "warn" : "good");
+const TONE = {
+  bad: { c: C.rush, bg: C.rushBg },
+  warn: { c: C.high, bg: C.highBg },
+  good: { c: C.green, bg: C.greenBg },
+  none: { c: C.gray, bg: C.grayBg },
+};
+function MarginPill({ m, target, big = false }) {
+  const t = TONE[tone(m, target)];
+  return (
+    <span style={{ display: "inline-block", minWidth: big ? 0 : 58, textAlign: "center", padding: big ? "6px 14px" : "3px 9px", borderRadius: 999, background: t.bg, color: t.c, fontFamily: "ui-monospace,monospace", fontWeight: 800, fontSize: big ? 26 : 13 }}>
+      {m == null ? (big ? "No price" : "None") : `${m.toFixed(big ? 1 : 0)}%`}
+    </span>
+  );
+}
 
 export default function Costing({ costing, productNames = [], onClose }) {
-  TARGET = costing.settings?.targetMargin ?? 25;
-  const [view, setView] = useState("overview"); // overview | products | inputs | settings
+  const target = costing.settings?.targetMargin ?? 25;
+  const [page, setPageRaw] = useState(() => recall("mse_cost_page", PAGES.map((p) => p[0]), "products"));
+  const [selected, setSelectedRaw] = useState(() => recall("mse_cost_product") || null);
+  const [section, setSectionRaw] = useState(() => recall("mse_cost_section", SECTIONS.map((s) => s.dept)) || null);
+  const [sort, setSortRaw] = useState(() => recall("mse_cost_sort", SORTS.map((s) => s.value), "margin_asc"));
+  const [onlyUnder, setOnlyUnder] = useState(false);
   const [q, setQ] = useState("");
-  const [sort, setSort] = useState("margin_desc");
-  const [section, setSection] = useState(null); // dept filter
-  const [selected, setSelected] = useState(null); // product name
+  const setPage = (v) => { remember("mse_cost_page", v); setPageRaw(v); };
+  const setSelected = (v) => { remember("mse_cost_product", v || ""); setSelectedRaw(v || null); };
+  const setSection = (v) => { remember("mse_cost_section", v || ""); setSectionRaw(v || null); };
+  const setSort = (v) => { remember("mse_cost_sort", v); setSortRaw(v); };
 
-  // Every product, with its department and (if costed) its numbers.
+  // Every product, with its department, units ordered and (if costed) its numbers.
   const rows = useMemo(() => {
     const byName = new Map();
     productNames.forEach((p) => byName.set(p.name, { name: p.name, dept: p.dept || "Shop", units: p.units || 0, costed: null }));
@@ -58,443 +81,318 @@ export default function Costing({ costing, productNames = [], onClose }) {
     });
     return [...byName.values()].map((r) => ({ ...r, calc: r.costed ? costing.costOf(r.costed) : null }));
   }, [productNames, costing]);
+  const selectedRow = selected ? rows.find((r) => r.name === selected) || null : null;
 
-  const selectedRow = rows.find((r) => r.name === selected) || null;
-
-  const openSection = (dept) => { setSection(dept); setView("products"); setSelected(null); };
+  // Escape steps back: from a product to the list, from the list out.
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key !== "Escape" || document.querySelector("[data-cost-dialog]")) return;
+      if (selected) setSelected(null); else onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selected]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <div style={{ position: "fixed", inset: 0, zIndex: 80, background: C.concrete, overflowY: "auto" }}>
-      <div className="flex items-center gap-3 px-5 py-3 flex-wrap" style={{ background: C.fill, color: "#fff", position: "sticky", top: 0, zIndex: 2 }}>
-        <button onClick={onClose} className="inline-flex items-center gap-1.5" style={{ background: "transparent", border: "none", color: "#fff", cursor: "pointer", fontWeight: 700, fontSize: 13 }}>
-          <ArrowLeft size={17} />Back to board
-        </button>
-        <span style={{ fontWeight: 800, letterSpacing: 0.5, textTransform: "uppercase", fontSize: 13, marginLeft: 6 }}>Costing &amp; margins</span>
-        <div className="flex items-center gap-1 ml-auto">
-          {[["overview", "Overview"], ["products", "Products"], ["inputs", "Materials & labor"], ["settings", "Pricing settings"]].map(([k, lbl]) => (
-            <button key={k} onClick={() => { setView(k); setSelected(null); }} className="px-3 py-1.5 rounded text-xs font-bold uppercase tracking-wide"
-              style={view === k ? { background: "rgba(255,255,255,0.18)", color: "#fff", border: "none" } : { background: "transparent", color: "rgba(255,255,255,0.7)", border: "none" }}>
-              {lbl}
-            </button>
-          ))}
-          <button onClick={() => exportCsv(rows)} title="Download every product's numbers as a spreadsheet (CSV)" className="inline-flex items-center gap-1 px-3 py-1.5 rounded text-xs font-bold uppercase tracking-wide"
-            style={{ background: "transparent", color: "rgba(255,255,255,0.7)", border: "1px solid rgba(255,255,255,0.25)", marginLeft: 4 }}>
-            <Download size={13} />Export
+      <div style={{ background: C.fill, color: "#fff", position: "sticky", top: 0, zIndex: 2 }}>
+        <div className="flex items-center gap-2 px-4 py-2.5 flex-wrap" style={{ maxWidth: 1100, margin: "0 auto" }}>
+          <button onClick={onClose} className="inline-flex items-center gap-1.5" style={{ background: "transparent", border: "none", color: "#fff", cursor: "pointer", fontWeight: 700, fontSize: 13, padding: "4px 6px 4px 0" }}>
+            <ArrowLeft size={17} />Board
           </button>
+          <span style={{ fontWeight: 800, fontSize: 15, marginRight: "auto" }}>Costing &amp; margins</span>
+          <nav className="flex items-center gap-1" aria-label="Costing pages">
+            {PAGES.map(([k, lbl]) => (
+              <button key={k} onClick={() => { setPage(k); setSelected(null); }} aria-current={page === k && !selectedRow ? "page" : undefined}
+                className="px-3 py-1.5 rounded-full" style={{ fontSize: 13, fontWeight: 700, border: "none", cursor: "pointer", background: page === k ? "rgba(255,255,255,0.18)" : "transparent", color: page === k ? "#fff" : "rgba(255,255,255,0.72)" }}>
+                {k === "settings" ? <><Settings2 size={13} style={{ display: "inline", verticalAlign: -2, marginRight: 4 }} />{lbl}</>
+                  : k === "inputs" ? <>Materials<span className="hidden sm:inline"> &amp; labor</span></> : lbl}
+              </button>
+            ))}
+            <button onClick={() => exportCsv(rows)} title="Download every product's numbers as a spreadsheet" aria-label="Export to a spreadsheet"
+              className="px-2.5 py-1.5 rounded-full" style={{ border: "none", cursor: "pointer", background: "transparent", color: "rgba(255,255,255,0.72)" }}>
+              <Download size={15} />
+            </button>
+          </nav>
         </div>
       </div>
 
-      <div className="px-5 py-4">
+      <div className="px-4 py-4" style={{ maxWidth: 1100, margin: "0 auto" }}>
+        {costing.error && <Note kind="bad">Couldn't load the costs: {costing.error}</Note>}
         {!costing.pricingReady && (
-          <div className="mb-3 flex items-start gap-2" style={{ border: `1px solid ${C.high}`, background: C.highBg, borderRadius: 6, padding: "8px 12px", fontSize: 12.5, color: C.inkSoft }}>
-            <AlertTriangle size={15} color={C.high} style={{ flexShrink: 0, marginTop: 1 }} />
-            <span>Discounts, waste and the pricing settings are being kept on <b>this computer only</b> until the database update (0070) is run. Costs, sell prices and materials are shared as usual.</span>
-          </div>
+          <Note kind="warn">Discounts, waste and settings are kept on <b>this computer only</b> until the database update (0070) is run. Everything else is shared as usual.</Note>
         )}
-        {view === "settings" ? (
+        {costing.loading ? (
+          <div style={{ padding: "40px 0", textAlign: "center", color: C.gray, fontSize: 14 }}>Loading costs…</div>
+        ) : page === "settings" ? (
           <PricingSettings costing={costing} />
-        ) : view === "inputs" ? (
+        ) : page === "inputs" ? (
           <InputLibrary costing={costing} />
         ) : selectedRow ? (
-          <ProductSheet row={selectedRow} costing={costing} onBack={() => setSelected(null)} />
-        ) : view === "overview" ? (
-          <Overview rows={rows} costing={costing} onSection={openSection} onPick={(n) => { setSelected(n); setView("products"); }} />
+          <ProductPage key={selectedRow.name} row={selectedRow} costing={costing} target={target} onBack={() => setSelected(null)} />
         ) : (
-          <ProductList
-            rows={rows} q={q} setQ={setQ} sort={sort} setSort={setSort}
-            section={section} setSection={setSection} onPick={setSelected}
-          />
+          <ProductList rows={rows} target={target} q={q} setQ={setQ} sort={sort} setSort={setSort}
+            section={section} setSection={setSection} onlyUnder={onlyUnder} setOnlyUnder={setOnlyUnder} onPick={setSelected} />
         )}
       </div>
     </div>
   );
 }
 
-// ---- overview dashboard -----------------------------------------------------
-function Overview({ rows, costing, onSection, onPick }) {
-  const costed = rows.filter((r) => r.calc && r.calc.margin != null);
-  const sum = summarize(rows);
-  const sorted = [...costed].sort((a, b) => b.calc.margin - a.calc.margin);
-  const best = sorted.slice(0, 5);
-  const worst = [...sorted].reverse().slice(0, 5);
-
-  const Kpi = ({ label, value, sub, color }) => (
-    <div style={{ background: C.surface, border: `1px solid ${C.line}`, borderLeft: `4px solid ${color || C.ink}`, padding: "13px 15px" }}>
-      <div style={{ fontSize: 10, fontWeight: 800, letterSpacing: 0.6, textTransform: "uppercase", color: C.gray }}>{label}</div>
-      <div style={{ fontFamily: "ui-monospace,monospace", fontSize: 28, fontWeight: 800, lineHeight: 1.15, marginTop: 2, color: color || C.ink }}>{value}</div>
-      <div style={{ fontSize: 11.5, color: C.gray }}>{sub}</div>
-    </div>
-  );
-
+function Note({ kind = "warn", children }) {
+  const t = kind === "bad" ? TONE.bad : TONE.warn;
   return (
-    <>
-      <div className="grid gap-3 mb-4" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))" }}>
-        <Kpi label="Products costed" value={costing.products.length} sub={`of ${rows.length} products${sum.noPrice ? ` · ${sum.noPrice} need a sell price` : ""}`} />
-        <Kpi label="Typical margin" value={pctText(sum.median)} sub={sum.priced ? `the middle of ${sum.priced} priced products` : "none priced yet"} color={marginColor(sum.median)} />
-        <Kpi label="Margin by sales" value={pctText(sum.weighted)} sub="weighted by units ordered" color={marginColor(sum.weighted)} />
-        <Kpi label={`Under ${TARGET}% target`} value={sum.below} sub={sum.losing ? `${sum.losing} losing money` : "none losing money"} color={sum.losing ? C.rush : sum.below ? C.high : C.green} />
-        <Kpi label="Materials & labor" value={costing.inputs.length} sub="priced inputs" />
-      </div>
-
-      {/* clickable sections — a way in that isn't just one long product list */}
-      <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: 0.5, textTransform: "uppercase", color: C.gray, marginBottom: 8 }}>By department</div>
-      <div className="grid gap-3 mb-5" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))" }}>
-        {SECTIONS.map(({ dept, label }) => {
-          const mine = rows.filter((r) => r.dept === dept);
-          const priced = mine.filter((r) => r.calc && r.calc.margin != null);
-          const m = summarize(mine).median;
-          return (
-            <button key={dept} onClick={() => onSection(dept)} className="text-left card-pop"
-              style={{ background: C.surface, border: `1px solid ${C.line}`, padding: "13px 15px", cursor: "pointer" }}>
-              <div className="flex items-center gap-1.5" style={{ fontSize: 12, fontWeight: 800, textTransform: "uppercase", letterSpacing: 0.5, color: C.inkSoft }}>
-                <DeptIcon d={dept} size={14} />{label}
-              </div>
-              <div style={{ fontFamily: "ui-monospace,monospace", fontSize: 24, fontWeight: 800, marginTop: 4 }}>{mine.length}</div>
-              <div style={{ fontSize: 11.5, color: C.gray }}>
-                {priced.length ? <>typical <b style={{ color: marginColor(m) }}>{m.toFixed(0)}%</b> · {priced.length} priced</> : "none priced yet"}
-              </div>
-            </button>
-          );
-        })}
-      </div>
-
-      {!!costed.length && (
-        <div className="grid gap-4" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))" }}>
-          <Leaderboard title="Best margins" rows={best} onPick={onPick} />
-          <Leaderboard title="Thinnest margins" rows={worst} onPick={onPick} />
-        </div>
-      )}
-    </>
-  );
-}
-
-function Leaderboard({ title, rows, onPick }) {
-  return (
-    <div style={{ background: C.surface, border: `1px solid ${C.line}` }}>
-      <div className="px-4 py-2" style={{ borderBottom: `1px solid ${C.line}`, fontSize: 11, fontWeight: 800, letterSpacing: 0.5, textTransform: "uppercase", color: C.gray }}>{title}</div>
-      {rows.map((r) => (
-        <button key={r.name} onClick={() => onPick(r.name)} className="w-full flex items-center gap-3 px-4 py-2 text-left"
-          style={{ background: "transparent", border: "none", borderBottom: `1px solid ${C.line}`, cursor: "pointer" }}>
-          <span className="min-w-0 flex-1" style={{ fontSize: 13, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.name}</span>
-          <span style={{ fontFamily: "ui-monospace,monospace", fontSize: 12, color: C.gray }}>{usd(r.calc.cost)}</span>
-          <span style={{ fontFamily: "ui-monospace,monospace", fontSize: 13.5, fontWeight: 800, color: marginColor(r.calc.margin), width: 58, textAlign: "right" }}>
-            {r.calc.margin.toFixed(0)}%
-          </span>
-        </button>
-      ))}
+    <div className="mb-3 flex items-start gap-2" style={{ border: `1px solid ${t.c}`, background: t.bg, borderRadius: 8, padding: "8px 12px", fontSize: 13, color: C.inkSoft }}>
+      <AlertTriangle size={15} color={t.c} style={{ flexShrink: 0, marginTop: 2 }} /><span>{children}</span>
     </div>
   );
 }
+const card = { background: C.surface, border: `1px solid ${C.line}`, borderRadius: 12 };
+const label = { fontSize: 11, fontWeight: 800, letterSpacing: 0.5, textTransform: "uppercase", color: C.gray };
 
-// ---- product list -----------------------------------------------------------
-function ProductList({ rows, q, setQ, sort, setSort, section, setSection, onPick }) {
+// ---- the list, with a short summary on top -----------------------------------
+function ProductList({ rows, target, q, setQ, sort, setSort, section, setSection, onlyUnder, setOnlyUnder, onPick }) {
+  const sum = useMemo(() => summarize(rows), [rows]);
+  const costed = rows.filter((r) => r.calc).length;
   const shown = useMemo(() => {
     const t = q.trim().toLowerCase();
     let list = rows;
     if (section) list = list.filter((r) => r.dept === section);
+    if (onlyUnder) list = list.filter((r) => r.calc?.margin != null && r.calc.margin < target);
     if (t) list = list.filter((r) => r.name.toLowerCase().includes(t));
-    const m = (r) => (r.calc && r.calc.margin != null ? r.calc.margin : null);
-    list = [...list].sort((a, b) => {
+    const m = (r) => (r.calc?.margin != null ? r.calc.margin : null);
+    return [...list].sort((a, b) => {
       if (sort === "name") return a.name.localeCompare(b.name);
-      if (sort === "cost_desc") return (b.calc?.cost || 0) - (a.calc?.cost || 0);
-      if (sort === "units_desc") return (b.units || 0) - (a.units || 0);
+      if (sort === "units_desc") return (b.units || 0) - (a.units || 0) || a.name.localeCompare(b.name);
       const am = m(a), bm = m(b);
-      // Un-costed products always sink — a blank margin isn't a good or bad one.
-      if (am == null && bm == null) return a.name.localeCompare(b.name);
+      // Products with no margin yet always sink: a blank isn't a good or a bad one.
+      if (am == null && bm == null) return (b.calc ? 1 : 0) - (a.calc ? 1 : 0) || a.name.localeCompare(b.name);
       if (am == null) return 1;
       if (bm == null) return -1;
       return sort === "margin_asc" ? am - bm : bm - am;
     });
-    return list;
-  }, [rows, q, sort, section]);
-
-  // Render cap purely for speed with ~1,800 products; the count above always
-  // reports the true total so nothing looks quietly missing.
-  const CAP = 400;
-  const visible = shown.slice(0, CAP);
-
-  const cur = SORTS.find((s) => s.value === sort) || SORTS[0];
+  }, [rows, q, sort, section, onlyUnder, target]);
+  const CAP = 300;   // drawing ~1,800 rows at once is slow; the count always tells the truth
 
   return (
     <>
-      <div className="flex items-center gap-2 mb-3 flex-wrap">
-        <div className="flex items-center gap-2 px-2 rounded" style={{ border: `1px solid ${C.line}`, background: C.surface, flex: "1 1 220px" }}>
+      <div className="grid gap-3 mb-4" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))" }}>
+        <Stat label="Typical margin" value={<MarginPill m={sum.median} target={target} big />} sub={!sum.priced ? "Price a product to see it" : sum.weighted != null ? `Margin by sales: ${pctText(sum.weighted)}` : `The middle of ${sum.priced} priced product${sum.priced === 1 ? "" : "s"}`} />
+        <button onClick={() => setOnlyUnder(!onlyUnder)} className="text-left" style={{ ...card, padding: "14px 16px", cursor: "pointer", outline: onlyUnder ? `2px solid ${C.high}` : "none", color: C.ink }} aria-pressed={onlyUnder}>
+          <div style={label}>Under your {target}% target</div>
+          <div style={{ fontFamily: "ui-monospace,monospace", fontSize: 30, fontWeight: 800, color: sum.losing ? C.rush : sum.below ? C.high : C.green, lineHeight: 1.2 }}>{sum.below}</div>
+          <div style={{ fontSize: 12.5, color: C.gray }}>{sum.losing ? `${sum.losing} losing money · ` : ""}{onlyUnder ? "showing only these" : "tap to show only these"}</div>
+        </button>
+        <Stat label="Costed" value={<span style={{ fontFamily: "ui-monospace,monospace", fontSize: 30, fontWeight: 800 }}>{costed}<span style={{ fontSize: 15, color: C.gray }}> of {rows.length}</span></span>}
+          sub={sum.noPrice ? `${sum.noPrice} costed but need a price` : "products"} />
+      </div>
+
+      <div className="flex items-center gap-2 mb-2 flex-wrap">
+        <div className="flex items-center gap-2 px-3" style={{ ...card, borderRadius: 999, flex: "1 1 240px" }}>
           <Search size={15} color={C.gray} />
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search products…" className="flex-1 py-2 outline-none" style={{ background: "transparent", border: "none", fontSize: 13 }} />
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search products" aria-label="Search products" className="flex-1 py-2 outline-none" style={{ background: "transparent", border: "none", fontSize: 14, color: C.ink }} />
+          {q && <button onClick={() => setQ("")} aria-label="Clear the search" style={{ background: "none", border: "none", cursor: "pointer", color: C.gray, display: "inline-flex" }}><X size={14} /></button>}
         </div>
-        <InlineMenu align="right" options={SORTS} onSelect={setSort}>
-          <span className="inline-flex items-center gap-1 px-2.5 py-2 rounded text-xs font-bold uppercase tracking-wide btn-pop"
-            style={{ background: C.surface, color: C.inkSoft, border: `1px solid ${C.line}`, cursor: "pointer", whiteSpace: "nowrap" }}>
-            {cur.label}
-          </span>
-        </InlineMenu>
+        <select value={sort} onChange={(e) => setSort(e.target.value)} aria-label="Sort products" className="px-3 py-2 outline-none"
+          style={{ ...card, borderRadius: 999, fontSize: 13, fontWeight: 700, color: C.inkSoft, cursor: "pointer" }}>
+          {SORTS.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
+        </select>
       </div>
-
       <div className="flex items-center gap-1.5 mb-3 flex-wrap">
-        <button onClick={() => setSection(null)} className="px-3 py-1.5 rounded text-xs font-bold uppercase tracking-wide"
-          style={!section ? { background: C.fill, color: "#fff", border: "none" } : { background: C.surface, color: C.inkSoft, border: `1px solid ${C.line}` }}>
-          All
-        </button>
-        {SECTIONS.map(({ dept, label }) => (
-          <button key={dept} onClick={() => setSection(dept === section ? null : dept)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-bold uppercase tracking-wide"
-            style={section === dept ? { background: C.fill, color: "#fff", border: "none" } : { background: C.surface, color: C.inkSoft, border: `1px solid ${C.line}` }}>
-            <DeptIcon d={dept} size={12} />{label}
-          </button>
+        <Chip on={!section} onClick={() => setSection(null)}>All</Chip>
+        {SECTIONS.map(({ dept, label: l }) => (
+          <Chip key={dept} on={section === dept} onClick={() => setSection(section === dept ? null : dept)}><DeptIcon d={dept} size={12} />{l}</Chip>
         ))}
-        <span className="ml-auto" style={{ fontSize: 12, color: C.gray }}>
-          {shown.length} product{shown.length === 1 ? "" : "s"}{shown.length > CAP ? ` · showing first ${CAP}` : ""}
-        </span>
+        <span className="ml-auto" style={{ fontSize: 12.5, color: C.gray }}>{shown.length} product{shown.length === 1 ? "" : "s"}</span>
       </div>
 
-      {!shown.length && <Empty>Nothing matches.</Empty>}
-
-      {visible.map((r) => (
-        <button key={r.name} onClick={() => onPick(r.name)} className="w-full flex items-center gap-3 px-4 py-2.5 rounded mb-1.5 text-left card-pop"
-          style={{ background: C.surface, border: `1px solid ${C.line}`, cursor: "pointer" }}>
-          <span style={{ color: C.gray, flexShrink: 0 }}><DeptIcon d={r.dept} size={13} /></span>
-          <span className="min-w-0 flex-1" style={{ fontSize: 13.5, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.name}</span>
-          {r.calc ? (
-            <>
-              <span className="hidden sm:inline" style={{ fontFamily: "ui-monospace,monospace", fontSize: 12, color: C.gray, width: 70, textAlign: "right" }}>{r.units ? `${Math.round(r.units)} sold` : ""}</span>
-              <span style={{ fontFamily: "ui-monospace,monospace", fontSize: 12.5, color: C.gray, width: 92, textAlign: "right" }}>{usd(r.calc.cost)} cost</span>
-              <span style={{ fontFamily: "ui-monospace,monospace", fontSize: 12.5, color: C.inkSoft, width: 108, textAlign: "right" }}>
-                {r.calc.net == null ? "no price" : `${usd(r.calc.net)} net`}
-                {r.calc.discount > 0 && <span style={{ display: "block", fontSize: 10.5, color: C.high }}>{r.calc.discountKind === "amt" ? `${usd(r.calc.discount)} off` : `${r.calc.discountPct.toFixed(0)}% off`}</span>}
+      {!shown.length ? (
+        <div style={{ ...card, padding: 24, textAlign: "center", color: C.gray, fontSize: 14 }}>{rows.length ? "Nothing matches." : "No products yet. They appear here as they're ordered."}</div>
+      ) : (
+        <div style={{ ...card, overflow: "hidden" }}>
+          {shown.slice(0, CAP).map((r, i) => (
+            <button key={r.name} onClick={() => onPick(r.name)} className="w-full flex items-center gap-3 px-4 py-3 text-left"
+              style={{ background: "transparent", border: "none", borderTop: i ? `1px solid ${C.line}` : "none", cursor: "pointer", color: C.ink }}>
+              <span style={{ color: C.gray, flexShrink: 0 }}><DeptIcon d={r.dept} size={14} /></span>
+              <span className="min-w-0 flex-1">
+                <span style={{ display: "block", fontSize: 14, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.name}</span>
+                <span style={{ fontSize: 12, color: C.gray }}>
+                  {r.calc ? <>Costs {usd(r.calc.cost)} · {r.calc.net == null ? "no price yet" : <>sells for {usd(r.calc.net)}{r.calc.discount > 0 ? ` after ${r.calc.discountKind === "amt" ? usd(r.calc.discount) : `${r.calc.discountPct.toFixed(0)}%`} off` : ""}</>}</> : "Not costed yet"}
+                  {r.units ? ` · ${Math.round(r.units)} ordered` : ""}
+                </span>
               </span>
-              <span style={{ fontFamily: "ui-monospace,monospace", fontSize: 13, fontWeight: 800, color: marginColor(r.calc.margin), width: 64, textAlign: "right" }}>
-                {r.calc.margin == null ? "None" : `${r.calc.margin.toFixed(0)}%`}
-              </span>
-            </>
-          ) : (
-            <span style={{ fontSize: 11.5, color: C.gray, fontWeight: 700, textTransform: "uppercase", letterSpacing: 0.5 }}>Not costed</span>
-          )}
-        </button>
-      ))}
-      {shown.length > CAP && (
-        <div style={{ fontSize: 12, color: C.gray, marginTop: 8 }}>
-          {shown.length - CAP} more. Search or pick a department to narrow it down.
+              {r.calc ? <MarginPill m={r.calc.margin} target={target} /> : null}
+              <ChevronRight size={16} color={C.gray} style={{ flexShrink: 0 }} />
+            </button>
+          ))}
         </div>
       )}
+      {shown.length > CAP && <div style={{ fontSize: 12.5, color: C.gray, marginTop: 8 }}>Showing the first {CAP}. Search or pick a department to find the rest.</div>}
     </>
   );
 }
-
-// ---- donut: where the cost goes --------------------------------------------
-function CostDonut({ slices, total, margin, size = 168 }) {
-  const r = size / 2 - 14;
-  const circ = 2 * Math.PI * r;
-  let acc = 0;
+function Stat({ label: l, value, sub }) {
   return (
-    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} style={{ flexShrink: 0 }}>
-      <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={C.line} strokeWidth={20} />
-      {total > 0 && slices.map((s, i) => {
-        const len = (s.value / total) * circ;
-        const el = (
-          <circle
-            key={s.key} cx={size / 2} cy={size / 2} r={r} fill="none"
-            stroke={SLICE[i % SLICE.length]} strokeWidth={20}
-            strokeDasharray={`${len} ${circ - len}`} strokeDashoffset={-acc}
-            transform={`rotate(-90 ${size / 2} ${size / 2})`}
-          />
-        );
-        acc += len;
-        return el;
-      })}
-      <text x="50%" y="47%" textAnchor="middle" style={{ fontSize: 20, fontWeight: 800, fill: C.ink, fontFamily: "ui-monospace,monospace" }}>
-        {usd(total).replace(/\.00$/, "")}
-      </text>
-      <text x="50%" y="61%" textAnchor="middle" style={{ fontSize: 10, fontWeight: 700, letterSpacing: 0.5, fill: C.gray }}>
-        {margin == null ? "TOTAL COST" : `${margin.toFixed(0)}% MARGIN`}
-      </text>
-    </svg>
+    <div style={{ ...card, padding: "14px 16px" }}>
+      <div style={label}>{l}</div>
+      <div style={{ margin: "4px 0 2px" }}>{value}</div>
+      <div style={{ fontSize: 12.5, color: C.gray }}>{sub}</div>
+    </div>
+  );
+}
+function Chip({ on, onClick, children }) {
+  return (
+    <button onClick={onClick} aria-pressed={on} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full"
+      style={{ fontSize: 12.5, fontWeight: 700, cursor: "pointer", background: on ? C.fill : C.surface, color: on ? "#fff" : C.inkSoft, border: on ? "1px solid transparent" : `1px solid ${C.line}` }}>
+      {children}
+    </button>
   );
 }
 
-// ---- one product's cost sheet ----------------------------------------------
-function ProductSheet({ row, costing, onBack }) {
-  const [busy, setBusy] = useState(false);
+// ---- one product ----------------------------------------------------------------
+const SLICE = { materials: "#4EA3FF", waste: "#A78BFA", labor: "#7DD35B", other: "#F5CE3A", overhead: "#FF8A5C", fees: "#94A3B8", profit: "#22C55E" };
+
+function ProductPage({ row, costing, target, onBack }) {
   const product = row.costed;
   const c = row.calc;
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [saved, setSaved] = useState("");   // "shared" | "local", shown briefly after a change is kept
   const [sell, setSell] = useState(product?.sellPrice ?? "");
   const [disc, setDisc] = useState(c?.product?.discount ?? "");
   const [discKind, setDiscKind] = useState(c?.product?.discountKind || "pct");
   const [waste, setWaste] = useState(c?.product?.wastePct ?? "");
-  const [saved, setSaved] = useState("");   // "shared" | "local" after a change is kept
   useEffect(() => { setSell(product?.sellPrice ?? ""); }, [product?.id, product?.sellPrice]);
-  useEffect(() => { setDisc(c?.product?.discount ?? ""); setDiscKind(c?.product?.discountKind || "pct"); setWaste(c?.product?.wastePct ?? ""); }, [product?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (!saved) return undefined; const t = setTimeout(() => setSaved(""), 2200); return () => clearTimeout(t); }, [saved]);
-  const keepPricing = async (patch) => {
-    if (!product) return;
-    const shared = await costing.setPricing(product.id, { discount: disc, discountKind: discKind, wastePct: waste, ...patch });
-    setSaved(shared ? "shared" : "local");
-  };
-  const keepSell = async () => {
-    if (!product || String(sell) === String(product.sellPrice ?? "")) return;
-    await costing.setSellPrice(product.id, sell);
-    setSaved("shared");
-  };
 
-  const start = async () => {
-    setBusy(true);
-    try { await costing.ensureProduct(row.name); } finally { setBusy(false); }
+  // Every save says it worked, or why it didn't.
+  const run = async (fn) => {
+    setErr("");
+    try { return await fn(); } catch (e) { setErr(`Couldn't save: ${e?.message || "try again"}`); return null; }
   };
-  const addLine = async (inputId) => {
+  const same = (a, b) => String(a ?? "") === String(b ?? "");
+  const keepSell = () => run(async () => {
+    const v = clamp0(sell);
+    if (String(v) !== String(sell)) setSell(v);
+    if (!product || same(v, product.sellPrice)) return;
+    await costing.setSellPrice(product.id, v);
+    setSaved("shared");
+  });
+  const keepPricing = (patch = {}) => run(async () => {
+    if (!product) return;
+    const next = { discount: clamp0(disc), discountKind: discKind, wastePct: clamp0(waste), ...patch };
+    const was = c?.product || {};
+    if (same(next.discount, was.discount) && next.discountKind === (was.discountKind || "pct") && same(next.wastePct, was.wastePct)) return;
+    setDisc(next.discount); setWaste(next.wastePct);
+    const shared = await costing.setPricing(product.id, next);
+    setSaved(shared ? "shared" : "local");
+  });
+  const start = () => run(async () => { setBusy(true); try { await costing.ensureProduct(row.name); } finally { setBusy(false); } });
+  const addLine = (inputId) => run(async () => {
     const id = product?.id || (await costing.ensureProduct(row.name));
     await costing.saveLine({ productId: id, inputId, qty: 1, position: (c?.lines.length || 0) + 1 });
-  };
-
-  // (the donut shows the whole cost: each line, plus waste and overhead when there are any)
-  const slices = [
-    ...(c?.lines || []).map((l) => ({ key: l.id, label: l.input?.name || "Deleted input", value: l.cost })),
-    ...(c?.waste > 0 ? [{ key: "waste", label: "Material waste", value: c.waste }] : []),
-    ...(c?.overhead > 0 ? [{ key: "overhead", label: "Shop overhead", value: c.overhead }] : []),
-  ];
+  });
 
   return (
     <>
-      <button onClick={onBack} className="inline-flex items-center gap-1.5 mb-3" style={{ background: "none", border: "none", color: C.blue, fontWeight: 700, fontSize: 12.5, cursor: "pointer" }}>
+      <button onClick={onBack} className="inline-flex items-center gap-1.5 mb-3" style={{ background: "none", border: "none", color: C.blue, fontWeight: 700, fontSize: 13, cursor: "pointer", padding: 0 }}>
         <ArrowLeft size={14} />All products
       </button>
 
-      <div className="rounded mb-4" style={{ background: C.surface, border: `1px solid ${C.line}` }}>
-        <div className="px-4 py-3 flex items-center gap-2" style={{ borderBottom: `1px solid ${C.line}` }}>
-          <span style={{ color: C.gray }}><DeptIcon d={row.dept} size={15} /></span>
-          <span style={{ fontSize: 16, fontWeight: 800 }}>{row.name}</span>
+      <div style={{ ...card, overflow: "hidden" }}>
+        <div className="px-5 py-4 flex items-center gap-3 flex-wrap" style={{ borderBottom: `1px solid ${C.line}` }}>
+          <span style={{ color: C.gray }}><DeptIcon d={row.dept} size={16} /></span>
+          <div className="min-w-0" style={{ flex: "1 1 200px" }}>
+            <div style={{ fontSize: 18, fontWeight: 800, lineHeight: 1.25 }}>{row.name}</div>
+            {row.units ? <div style={{ fontSize: 12.5, color: C.gray }}>{Math.round(row.units)} ordered so far</div> : null}
+          </div>
+          {product && (
+            <div className="flex items-center gap-4 flex-wrap">
+              <Big label="Costs" value={usd(c.cost)} />
+              <Big label="Profit" value={usd(c.profit)} color={c.profit != null && c.profit < 0 ? C.rush : C.ink} />
+              <div><div style={label}>Margin</div><MarginPill m={c.margin} target={target} big /></div>
+            </div>
+          )}
         </div>
 
         {!product ? (
-          <div className="px-4 py-5 text-center">
-            <div style={{ fontSize: 13, color: C.gray, marginBottom: 10 }}>This product hasn’t been costed yet.</div>
+          <div className="px-5 py-8 text-center">
+            <div style={{ fontSize: 14, color: C.gray, marginBottom: 12 }}>This product hasn't been costed yet. Add what it takes to make it, and a price, and its margin appears.</div>
             <Btn kind="dark" onClick={start} disabled={busy}><Plus size={13} />{busy ? "Starting…" : "Start costing it"}</Btn>
+            {err && <div style={{ color: C.rush, fontWeight: 700, fontSize: 13, marginTop: 10 }}>{err}</div>}
           </div>
         ) : (
           <>
-            {/* chart + the numbers */}
-            <div className="px-4 py-4 flex items-center gap-6 flex-wrap" style={{ borderBottom: `1px solid ${C.line}` }}>
-              <CostDonut slices={slices} total={c.cost} margin={c.margin} />
-              <div className="min-w-0" style={{ flex: "1 1 220px" }}>
-                {!slices.length && <div style={{ fontSize: 13, color: C.gray }}>Add what it takes to make and the breakdown appears here.</div>}
-                {slices.map((s, i) => (
-                  <div key={s.key} className="flex items-center gap-2 py-1" style={{ fontSize: 12.5 }}>
-                    <span style={{ width: 10, height: 10, borderRadius: 2, background: SLICE[i % SLICE.length], flexShrink: 0 }} />
-                    <span className="min-w-0 flex-1" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{s.label}</span>
-                    <span style={{ fontFamily: "ui-monospace,monospace", color: C.gray }}>{c.cost ? `${((s.value / c.cost) * 100).toFixed(0)}%` : ""}</span>
-                    <span style={{ fontFamily: "ui-monospace,monospace", fontWeight: 700, width: 66, textAlign: "right" }}>{usd(s.value)}</span>
+            {/* the three things people change */}
+            <div className="px-5 py-4 flex flex-wrap gap-4 items-end" style={{ borderBottom: `1px solid ${C.line}` }}>
+              <Field label="Price">
+                <Box prefix="$"><Num value={sell} onChange={setSell} onBlur={keepSell} aria="Price" placeholder="0.00" width={100} /></Box>
+              </Field>
+              <Field label="Discount">
+                <div className="flex items-stretch">
+                  <Box square><Num value={disc} onChange={setDisc} onBlur={() => keepPricing()} aria="Discount" placeholder="0" width={64} /></Box>
+                  <div className="flex" style={{ border: `1px solid ${C.line}`, borderLeft: "none", borderRadius: "0 10px 10px 0", overflow: "hidden" }}>
+                    {["pct", "amt"].map((k) => (
+                      <button key={k} type="button" onClick={() => { setDiscKind(k); keepPricing({ discountKind: k }); }} aria-pressed={discKind === k} aria-label={k === "pct" ? "Discount in percent" : "Discount in dollars"}
+                        style={{ padding: "0 12px", fontSize: 14, fontWeight: 800, border: "none", cursor: "pointer", background: discKind === k ? C.fill : C.surface, color: discKind === k ? "#fff" : C.inkSoft }}>
+                        {k === "pct" ? "%" : "$"}
+                      </button>
+                    ))}
                   </div>
-                ))}
-              </div>
-              <div className="flex flex-wrap items-end gap-5">
-                <Figure label="Total cost" value={usd(c.cost)} />
-                <Figure label="Profit" value={usd(c.profit)} color={c.profit != null && c.profit < 0 ? C.rush : undefined} />
-                <Figure label="Margin" value={pctText(c.margin)} color={marginColor(c.margin)} big />
+                </div>
+              </Field>
+              <Field label="Material waste">
+                <Box suffix="%"><Num value={waste} onChange={setWaste} onBlur={() => keepPricing()} aria="Material waste percent" placeholder="0" width={56} /></Box>
+              </Field>
+              <div style={{ fontSize: 12.5, minHeight: 18, paddingBottom: 10 }} aria-live="polite">
+                {err ? <span style={{ color: C.rush, fontWeight: 700 }}>{err}</span>
+                  : saved === "shared" ? <span style={{ color: C.green, fontWeight: 700 }}><Check size={13} style={{ display: "inline", verticalAlign: -2 }} /> Saved</span>
+                  : saved === "local" ? <span style={{ color: C.high, fontWeight: 700 }}>Kept on this computer for now</span> : null}
               </div>
             </div>
 
-            {/* ---- pricing: what it sells for, the discount, and where the money goes ---- */}
-            <div className="px-4 py-4 grid gap-5" style={{ borderBottom: `1px solid ${C.line}`, gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))" }}>
-              <div>
-                <SectionLabel>Price and discount</SectionLabel>
-                <div className="flex flex-wrap gap-3 items-end">
-                  <Field label="List price">
-                    <MoneyInput value={sell} onChange={setSell} onBlur={keepSell} aria="List price" />
-                  </Field>
-                  <Field label="Discount">
-                    <div className="flex items-stretch">
-                      <input type="number" step="any" min="0" value={disc} onChange={(e) => setDisc(e.target.value)} onBlur={() => keepPricing({})}
-                        placeholder="0" aria-label="Discount" className="px-2 py-1.5 outline-none text-right"
-                        style={{ border: `1px solid ${C.line}`, borderRight: "none", borderRadius: "6px 0 0 6px", width: 80, fontSize: 14, background: C.surface }} />
-                      {["pct", "amt"].map((k) => (
-                        <button key={k} type="button" onClick={() => { setDiscKind(k); keepPricing({ discountKind: k }); }} aria-pressed={discKind === k} aria-label={k === "pct" ? "Discount in percent" : "Discount in dollars"}
-                          style={{ border: `1px solid ${C.line}`, borderLeft: k === "amt" ? "none" : `1px solid ${C.line}`, borderRadius: k === "amt" ? "0 6px 6px 0" : 0, padding: "0 10px", fontSize: 13, fontWeight: 800, cursor: "pointer", background: discKind === k ? C.fill : C.surface, color: discKind === k ? "#fff" : C.inkSoft }}>
-                          {k === "pct" ? "%" : "$"}
-                        </button>
-                      ))}
-                    </div>
-                  </Field>
-                  <Field label="Material waste">
-                    <div className="flex items-center gap-1">
-                      <input type="number" step="any" min="0" value={waste} onChange={(e) => setWaste(e.target.value)} onBlur={() => keepPricing({})}
-                        placeholder="0" aria-label="Material waste percent" className="px-2 py-1.5 outline-none text-right"
-                        style={{ border: `1px solid ${C.line}`, borderRadius: 6, width: 70, fontSize: 14, background: C.surface }} />
-                      <span style={{ fontSize: 13, color: C.gray }}>%</span>
-                    </div>
-                  </Field>
-                </div>
-                <div style={{ fontSize: 11.5, color: C.gray, marginTop: 6, minHeight: 16 }}>
-                  {saved === "shared" ? <span style={{ color: C.green, fontWeight: 700 }}><Check size={12} style={{ display: "inline", verticalAlign: -2 }} /> Saved</span>
-                    : saved === "local" ? <span style={{ color: C.high, fontWeight: 700 }}>Kept on this computer until the database update is run</span>
-                    : "Waste covers offcuts, scrap and setup parts, on the materials only."}
-                </div>
-
-                {c.list != null && (
-                  <div className="mt-3 grid gap-2">
-                    <Hint icon={Target} tone={c.belowTarget ? "warn" : "ok"}>
-                      {c.priceForTarget == null ? "Fees and the target add up to 100% or more, so no price reaches it."
-                        : <>To make the <b>{c.target}%</b> target{c.discount > 0 ? " after this discount" : ""}, list it at <b>{usd(c.priceForTarget)}</b>{c.belowTarget ? ` (${usd(c.priceForTarget - c.list)} more than now).` : "."}</>}
-                    </Hint>
-                    <Hint tone={c.profit != null && c.profit < 0 ? "bad" : "plain"}>
-                      Breaks even at a list price of <b>{usd(c.breakEven)}</b>.
-                    </Hint>
-                    {c.maxDiscountPct != null && (
-                      <Hint tone="plain">
-                        {c.maxDiscountPct > 0
-                          ? <>The most discount that still makes the target: <b>{c.maxDiscountPct.toFixed(1)}%</b> ({usd((c.list * c.maxDiscountPct) / 100)} off).</>
-                          : <>At this list price there's no room for a discount: even at full price it's under the {c.target}% target.</>}
-                        {c.discount > 0 && c.listMargin != null && c.margin != null && <> This discount takes the margin from {c.listMargin.toFixed(1)}% to {c.margin.toFixed(1)}%.</>}
-                      </Hint>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              <div>
-                <SectionLabel>Where the money goes, per unit</SectionLabel>
+            <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))" }}>
+              <div className="px-5 py-4">
+                <div style={{ ...label, marginBottom: 10 }}>Where the money goes</div>
                 <Breakdown c={c} settings={costing.settings} />
               </div>
+              <div className="px-5 py-4">
+                <div style={{ ...label, marginBottom: 10 }}>Pricing help</div>
+                <Advice c={c} target={target} />
+              </div>
             </div>
 
-            {/* recipe */}
-            <div className="px-4 py-3">
-              <div style={{ fontSize: 10, fontWeight: 800, letterSpacing: 0.5, textTransform: "uppercase", color: C.gray, marginBottom: 8 }}>
-                What it takes to make
+            <div className="px-5 py-4" style={{ borderTop: `1px solid ${C.line}` }}>
+              <div className="flex items-center mb-2 gap-2 flex-wrap">
+                <div style={label}>What it takes to make one</div>
+                <span className="ml-auto" style={{ fontSize: 12.5, color: C.gray }}>{c.lines.length ? `${usd(c.materialsBase + c.labor + c.other)} before waste and overhead` : ""}</span>
               </div>
-
-              {c.lines.map((l, i) => (
-                <div key={l.id} className="flex items-center gap-2 py-1.5 flex-wrap" style={{ borderBottom: `1px solid ${C.line}` }}>
-                  <span style={{ width: 10, height: 10, borderRadius: 2, background: SLICE[i % SLICE.length], flexShrink: 0 }} />
-                  <span className="min-w-0" style={{ flex: "1 1 190px", fontSize: 13 }}>
-                    {l.input ? l.input.name : <span style={{ color: C.rush }}>(deleted input)</span>}
-                    {l.input && <span style={{ color: C.gray, fontSize: 12 }}> · {usd(l.input.unitPrice)}/{l.input.unit}</span>}
+              {!c.lines.length && <div style={{ fontSize: 13, color: C.gray, marginBottom: 8 }}>Nothing yet. Add the materials and labor it takes.</div>}
+              {c.lines.map((l) => (
+                <div key={l.id} className="flex items-center gap-2 py-2 flex-wrap" style={{ borderTop: `1px solid ${C.line}` }}>
+                  <span className="min-w-0" style={{ flex: "1 1 180px", fontSize: 14 }}>
+                    {l.input ? l.input.name : <span style={{ color: C.rush }}>A deleted material</span>}
+                    {l.input && <span style={{ color: C.gray, fontSize: 12.5 }}> · {usd(l.input.unitPrice)} per {l.input.unit}</span>}
                   </span>
-                  <input
-                    type="number" step="any" defaultValue={l.qty}
-                    onBlur={(e) => costing.saveLine({ ...l, qty: e.target.value })}
-                    className="px-2 py-1 outline-none text-right"
-                    style={{ border: `1px solid ${C.line}`, borderRadius: 6, width: 84, fontSize: 13, background: C.surface }}
-                    title="How many per product"
-                  />
-                  <span style={{ width: 28, fontSize: 12, color: C.gray }}>{l.input?.unit || ""}</span>
-                  <span style={{ width: 74, textAlign: "right", fontFamily: "ui-monospace,monospace", fontWeight: 700, fontSize: 13 }}>{usd(l.cost)}</span>
-                  <button onClick={() => costing.deleteLine(l.id)} title="Remove" style={{ color: C.gray, background: "none", border: "none", cursor: "pointer", padding: 4 }}>
-                    <Trash2 size={14} />
+                  <QtyInput line={l} onSave={(qty) => run(() => costing.saveLine({ ...l, qty }))} />
+                  <span style={{ width: 34, fontSize: 12.5, color: C.gray }}>{l.input?.unit || ""}</span>
+                  <span style={{ width: 80, textAlign: "right", fontFamily: "ui-monospace,monospace", fontWeight: 700, fontSize: 14 }}>{usd(l.cost)}</span>
+                  <button onClick={() => run(() => costing.deleteLine(l.id))} aria-label={`Remove ${l.input?.name || "this line"}`} title="Remove" style={{ color: C.gray, background: "none", border: "none", cursor: "pointer", padding: 4 }}>
+                    <Trash2 size={15} />
                   </button>
                 </div>
               ))}
-
-              <div className="mt-3">
-                <InlineMenu
-                  options={costing.inputs.map((i) => ({ value: i.id, label: `${i.name} · ${usd(i.unitPrice)}/${i.unit}` }))}
-                  onSelect={addLine}
-                >
-                  <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-bold uppercase tracking-wide btn-pop"
-                    style={{ background: C.surface, color: C.inkSoft, border: `1px solid ${C.line}`, cursor: "pointer" }}>
-                    <Plus size={13} />Add material or labor
-                  </span>
-                </InlineMenu>
-                {!costing.inputs.length && (
-                  <span style={{ fontSize: 12, color: C.gray, marginLeft: 10 }}>Add some under “Materials &amp; labor” first.</span>
-                )}
+              <div className="mt-3 flex items-center gap-3 flex-wrap">
+                {costing.inputs.length ? (
+                  <select value="" onChange={(e) => e.target.value && addLine(e.target.value)} aria-label="Add a material or labor"
+                    className="px-3 py-2 outline-none" style={{ ...card, borderRadius: 999, fontSize: 13, fontWeight: 700, color: C.inkSoft, cursor: "pointer", maxWidth: "100%" }}>
+                    <option value="">+ Add a material or labor</option>
+                    {KINDS.map(({ key, label: l }) => {
+                      const list = costing.inputs.filter((i) => i.kind === key);
+                      return list.length ? <optgroup key={key} label={l}>{list.map((i) => <option key={i.id} value={i.id}>{i.name} · {usd(i.unitPrice)} per {i.unit}</option>)}</optgroup> : null;
+                    })}
+                  </select>
+                ) : <span style={{ fontSize: 13, color: C.gray }}>Add materials and labor rates under "Materials &amp; labor" first.</span>}
               </div>
             </div>
           </>
@@ -503,61 +401,114 @@ function ProductSheet({ row, costing, onBack }) {
     </>
   );
 }
-
-function SectionLabel({ children }) {
-  return <div style={{ fontSize: 10, fontWeight: 800, letterSpacing: 0.5, textTransform: "uppercase", color: C.gray, marginBottom: 8 }}>{children}</div>;
+function Big({ label: l, value, color }) {
+  return <div><div style={label}>{l}</div><div style={{ fontFamily: "ui-monospace,monospace", fontSize: 19, fontWeight: 800, color: color || C.ink }}>{value}</div></div>;
 }
-function Field({ label, children }) {
-  return <div><div style={{ fontSize: 10, fontWeight: 800, letterSpacing: 0.5, textTransform: "uppercase", color: C.gray, marginBottom: 4 }}>{label}</div>{children}</div>;
+function Field({ label: l, children }) {
+  return <div><div style={{ ...label, marginBottom: 5 }}>{l}</div>{children}</div>;
 }
-function MoneyInput({ value, onChange, onBlur, aria }) {
+function Box({ children, prefix, suffix, square = false }) {
   return (
-    <div className="flex items-center" style={{ border: `1px solid ${C.line}`, borderRadius: 6, background: C.surface }}>
-      <span style={{ paddingLeft: 8, fontSize: 14, color: C.gray }}>$</span>
-      <input type="number" step="any" min="0" value={value} onChange={(e) => onChange(e.target.value)} onBlur={onBlur} placeholder="0.00" aria-label={aria}
-        className="px-1.5 py-1.5 outline-none" style={{ border: "none", width: 96, fontSize: 14, background: "transparent" }} />
+    <div className="flex items-center" style={{ border: `1px solid ${C.line}`, borderRadius: square ? "10px 0 0 10px" : 10, background: C.surface, height: 42 }}>
+      {prefix && <span style={{ paddingLeft: 10, fontSize: 15, color: C.gray }}>{prefix}</span>}
+      {children}
+      {suffix && <span style={{ paddingRight: 10, fontSize: 15, color: C.gray }}>{suffix}</span>}
     </div>
   );
 }
-function Hint({ children, tone = "plain", icon: Icon = null }) {
-  const color = tone === "bad" ? C.rush : tone === "warn" ? C.high : tone === "ok" ? C.green : C.line;
+function Num({ value, onChange, onBlur, aria, placeholder, width }) {
   return (
-    <div className="flex items-start gap-2" style={{ fontSize: 12.5, color: C.inkSoft, borderLeft: `3px solid ${color}`, padding: "4px 10px", background: C.surface }}>
-      {Icon && <Icon size={14} color={color === C.line ? C.gray : color} style={{ flexShrink: 0, marginTop: 2 }} />}<span>{children}</span>
-    </div>
+    <input type="number" inputMode="decimal" step="any" min="0" value={value} onChange={(e) => onChange(e.target.value)} onBlur={onBlur}
+      onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
+      placeholder={placeholder} aria-label={aria} className="px-2 outline-none text-right"
+      style={{ border: "none", width, fontSize: 16, fontWeight: 700, background: "transparent", color: C.ink, height: "100%" }} />
+  );
+}
+// How many of a material or hours of labor one product takes. Follows the saved
+// value when it changes elsewhere, and only saves a real change.
+function QtyInput({ line, onSave }) {
+  const [v, setV] = useState(line.qty);
+  useEffect(() => { setV(line.qty); }, [line.qty]);
+  const keep = () => { const q = clamp0(v); if (q === "" || Number(q) === Number(line.qty)) { setV(line.qty); return; } setV(q); onSave(q); };
+  return (
+    <input type="number" inputMode="decimal" step="any" min="0" value={v} onChange={(e) => setV(e.target.value)} onBlur={keep}
+      onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
+      aria-label={`How much ${line.input?.name || ""} per product`} title="How much per product" className="px-2 py-1.5 outline-none text-right"
+      style={{ border: `1px solid ${C.line}`, borderRadius: 8, width: 84, fontSize: 14, background: C.surface, color: C.ink }} />
   );
 }
 
-// List price down to profit, one line at a time, so every number can be traced.
+// Price down to profit, one line at a time, so every number can be traced.
+// The bar above shows how the price splits: costs, fees and what's left.
 function Breakdown({ c, settings }) {
-  const row = (label, value, { minus = false, total = false, note = "", color } = {}) => (
-    <div key={label} className="flex items-baseline gap-2 py-1" style={{ borderTop: total ? `1px solid ${C.line}` : "none", fontWeight: total ? 800 : 500, fontSize: 13 }}>
-      <span className="flex-1 min-w-0">{label}{note && <span style={{ color: C.gray, fontWeight: 500, fontSize: 11.5 }}> {note}</span>}</span>
-      <span style={{ fontFamily: "ui-monospace,monospace", color: color || (minus ? C.gray : C.ink) }}>{value == null ? "Not set" : `${minus && value ? "- " : ""}${usd(minus ? Math.abs(value) : value)}`}</span>
+  const parts = [
+    ["Materials", c.materialsBase, SLICE.materials], ["Waste", c.waste, SLICE.waste], ["Labor", c.labor, SLICE.labor],
+    ["Other", c.other, SLICE.other], ["Overhead", c.overhead, SLICE.overhead], ["Fees", c.fees, SLICE.fees],
+    ["Profit", Math.max(0, c.profit || 0), SLICE.profit],
+  ].filter((p) => p[1] > 0);
+  const whole = parts.reduce((t, p) => t + p[1], 0);
+  const row = (name, value, { minus = false, total = false, note = "", color } = {}) => (
+    <div key={name} className="flex items-baseline gap-2 py-1.5" style={{ borderTop: total ? `1px solid ${C.line}` : "none", fontWeight: total ? 800 : 500, fontSize: 14 }}>
+      <span className="flex-1 min-w-0">{name}{note && <span style={{ color: C.gray, fontWeight: 500, fontSize: 12 }}> {note}</span>}</span>
+      <span style={{ fontFamily: "ui-monospace,monospace", color: color || (minus ? C.gray : C.ink) }}>
+        {value == null ? "Not set" : `${minus && value ? "- " : ""}${usd(minus ? Math.abs(value) : value)}`}
+      </span>
     </div>
   );
   return (
-    <div data-testid="breakdown" style={{ background: C.surface, border: `1px solid ${C.line}`, borderRadius: 6, padding: "6px 12px" }}>
-      {row("List price", c.list)}
+    <div data-testid="breakdown">
+      {whole > 0 && (
+        <div className="flex mb-3" style={{ height: 10, borderRadius: 999, overflow: "hidden", background: C.grayBg }} aria-hidden="true">
+          {parts.map(([n, v, col]) => <span key={n} title={`${n}: ${usd(v)}`} style={{ width: `${(v / whole) * 100}%`, background: col }} />)}
+        </div>
+      )}
+      {row("Price", c.list)}
       {c.discount > 0 && row("Discount", c.discount, { minus: true, note: c.discountKind === "amt" ? "" : `(${c.discountPct.toFixed(1)}%)` })}
-      {row("Customer pays", c.net, { total: true })}
+      {(c.discount > 0 || settings.feePct > 0) && row("Customer pays", c.net, { total: true })}
       {settings.feePct > 0 && row("Card and platform fees", c.fees, { minus: true, note: `(${settings.feePct}%)` })}
-      {settings.feePct > 0 && row("Shop keeps", c.revenue, { total: true })}
       {row("Materials", c.materialsBase, { minus: true })}
       {c.waste > 0 && row("Material waste", c.waste, { minus: true, note: `(${Number(c.product?.wastePct || 0)}%)` })}
       {c.labor > 0 && row("Labor", c.labor, { minus: true })}
       {c.other > 0 && row("Other", c.other, { minus: true })}
-      {settings.overheadPct > 0 && row("Shop overhead", c.overhead, { minus: true, note: `(${settings.overheadPct}% of direct cost)` })}
+      {settings.overheadPct > 0 && row("Shop overhead", c.overhead, { minus: true, note: `(${settings.overheadPct}%)` })}
       {row("Profit", c.profit, { total: true, color: c.profit == null ? C.gray : c.profit < 0 ? C.rush : C.green })}
-      <div className="flex gap-4 pt-1 pb-1" style={{ fontSize: 12, color: C.gray }}>
-        <span>Margin <b style={{ color: marginColor(c.margin) }}>{pctText(c.margin)}</b></span>
+      <div className="flex gap-4 pt-1 flex-wrap" style={{ fontSize: 12.5, color: C.gray }}>
+        <span>Margin <b style={{ color: TONE[tone(c.margin, settings.targetMargin)].c }}>{pctText(c.margin)}</b></span>
         <span>Markup on cost <b style={{ color: C.inkSoft }}>{pctText(c.markup)}</b></span>
       </div>
     </div>
   );
 }
 
-// ---- shop-wide pricing settings ------------------------------------------------
+// Plain sentences: what to charge, where it breaks even, how much discount it can take.
+function Advice({ c, target }) {
+  if (c.list == null) {
+    return (
+      <div style={{ fontSize: 14, lineHeight: 1.5, color: C.inkSoft }}>
+        {c.priceForTarget != null && c.cost > 0
+          ? <>Give it a price. To make your <b>{target}%</b> target it needs about <b>{usd(c.priceForTarget)}</b>{c.discount > 0 ? " before its discount" : ""}.</>
+          : "Add what it takes to make it and give it a price to see its margin."}
+      </div>
+    );
+  }
+  const items = [];
+  if (c.priceForTarget == null) items.push(["warn", <>Fees and your target add up to 100% or more, so no price reaches the target.</>]);
+  else if (c.belowTarget) items.push(["warn", <>To make your <b>{target}%</b> target, price it at <b>{usd(c.priceForTarget)}</b>: <b>{usd(c.priceForTarget - c.list)}</b> more than now.</>]);
+  else items.push(["good", <>It makes your <b>{target}%</b> target. The lowest price that still does is <b>{usd(c.priceForTarget)}</b>.</>]);
+  items.push([c.profit < 0 ? "bad" : "none", <>It breaks even at <b>{usd(c.breakEven)}</b>{c.profit < 0 ? ": it's losing money now." : "."}</>]);
+  if (c.discount > 0 && c.listMargin != null && c.margin != null) items.push(["none", <>The discount takes the margin from <b>{c.listMargin.toFixed(1)}%</b> to <b>{c.margin.toFixed(1)}%</b>.</>]);
+  if (c.maxDiscountPct > 0) items.push(["none", <>It can take up to <b>{c.maxDiscountPct.toFixed(0)}%</b> off ({usd((c.list * c.maxDiscountPct) / 100)}) and still make the target.</>]);
+  else if (c.maxDiscountPct === 0) items.push(["none", <>There's no room for a discount: even at full price it's under the target.</>]);
+  return (
+    <div className="grid gap-2">
+      {items.map(([t, text], i) => (
+        <div key={i} style={{ fontSize: 14, lineHeight: 1.45, color: C.inkSoft, borderLeft: `3px solid ${t === "none" ? C.line : TONE[t].c}`, paddingLeft: 10 }}>{text}</div>
+      ))}
+    </div>
+  );
+}
+
+// ---- settings --------------------------------------------------------------------
 function PricingSettings({ costing }) {
   const [f, setF] = useState(() => ({ ...costing.settings }));
   const [state, setState] = useState("");
@@ -568,29 +519,29 @@ function PricingSettings({ costing }) {
     try { setState((await costing.saveSettings(f)) ? "shared" : "local"); }
     catch (e) { setState(`error:${e?.message || "Couldn't save"}`); }
   };
-  const box = (key, label, help) => (
-    <div className="mb-4">
-      <div style={{ fontSize: 13, fontWeight: 800, color: C.ink }}>{label}</div>
-      <div style={{ fontSize: 12.5, color: C.gray, margin: "2px 0 6px" }}>{help}</div>
-      <div className="flex items-center gap-1">
-        <input type="number" step="any" min="0" value={f[key]} onChange={(e) => { setF((x) => ({ ...x, [key]: e.target.value })); setState(""); }} aria-label={label}
-          className="px-2 py-1.5 outline-none text-right" style={{ border: `1px solid ${C.line}`, borderRadius: 6, width: 90, fontSize: 14, background: C.surface }} />
-        <span style={{ fontSize: 14, color: C.gray }}>%</span>
+  const box = (key, title, help) => (
+    <div className="py-4" style={{ borderTop: `1px solid ${C.line}` }}>
+      <div className="flex items-center gap-3 flex-wrap">
+        <div style={{ flex: "1 1 240px" }}>
+          <div style={{ fontSize: 15, fontWeight: 800, color: C.ink }}>{title}</div>
+          <div style={{ fontSize: 13, color: C.gray, marginTop: 2 }}>{help}</div>
+        </div>
+        <Box suffix="%"><Num value={f[key]} onChange={(v) => { setF((x) => ({ ...x, [key]: v })); setState(""); }} aria={title} placeholder="0" width={70} /></Box>
       </div>
     </div>
   );
   return (
-    <div style={{ maxWidth: 560 }}>
-      <div className="flex items-center gap-2 mb-3" style={{ fontSize: 15, fontWeight: 800 }}><Settings2 size={16} />Pricing settings</div>
-      <div style={{ fontSize: 13, color: C.gray, marginBottom: 16 }}>These apply to every product. Change one and every margin is worked out again.</div>
-      {box("targetMargin", "Target margin", "The margin the shop aims for. Anything under it shows amber, anything losing money red, and each product says what price hits it.")}
-      {box("overheadPct", "Shop overhead", "Rent, power, tooling, insurance and anything else not on a product's list, as a percent added to each product's direct cost.")}
-      {box("feePct", "Card and platform fees", "What the card processor or selling platform takes, as a percent of what the customer pays (Shopify Payments is about 2.9%, for example).")}
-      <div className="flex items-center gap-3 flex-wrap">
+    <div style={{ ...card, padding: "18px 20px", maxWidth: 640 }}>
+      <div style={{ fontSize: 17, fontWeight: 800, marginBottom: 2 }}>Settings</div>
+      <div style={{ fontSize: 13, color: C.gray, marginBottom: 6 }}>These apply to every product. Change one and every margin updates.</div>
+      {box("targetMargin", "Target margin", "What the shop aims to make on each sale. Under it shows amber, losing money shows red.")}
+      {box("overheadPct", "Shop overhead", "Rent, power, tooling and insurance, added on top of each product's materials and labor.")}
+      {box("feePct", "Card and platform fees", "What the card processor or selling site takes from each sale (Shopify Payments is about 2.9%).")}
+      <div className="flex items-center gap-3 flex-wrap pt-2">
         <Btn kind="dark" onClick={save} disabled={!dirty || state === "saving"}><Check size={14} />{state === "saving" ? "Saving…" : "Save settings"}</Btn>
-        {state === "shared" && <span style={{ fontSize: 12.5, color: C.green, fontWeight: 700 }}>Saved for everyone</span>}
-        {state === "local" && <span style={{ fontSize: 12.5, color: C.high, fontWeight: 700 }}>Kept on this computer until the database update is run</span>}
-        {state.startsWith("error:") && <span style={{ fontSize: 12.5, color: C.rush, fontWeight: 700 }}>{state.slice(6)}</span>}
+        {state === "shared" && <span style={{ fontSize: 13, color: C.green, fontWeight: 700 }}>Saved for everyone</span>}
+        {state === "local" && <span style={{ fontSize: 13, color: C.high, fontWeight: 700 }}>Kept on this computer until the database update is run</span>}
+        {state.startsWith("error:") && <span style={{ fontSize: 13, color: C.rush, fontWeight: 700 }}>{state.slice(6)}</span>}
       </div>
     </div>
   );
@@ -608,60 +559,44 @@ function exportCsv(rows) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function Figure({ label, value, color, big }) {
-  return (
-    <div>
-      <div style={{ fontSize: 10, fontWeight: 800, letterSpacing: 0.5, textTransform: "uppercase", color: C.gray, marginBottom: 4 }}>{label}</div>
-      <div style={{ fontFamily: "ui-monospace,monospace", fontSize: big ? 22 : 18, fontWeight: 800, color: color || C.ink }}>{value}</div>
-    </div>
-  );
-}
-
-// ---- materials & labor library ---------------------------------------------
+// ---- materials & labor ------------------------------------------------------------
 function InputLibrary({ costing }) {
   const [editing, setEditing] = useState(null);
-
   return (
     <>
       <div className="flex items-center gap-3 mb-3 flex-wrap">
-        <div style={{ fontSize: 13, color: C.gray, flex: 1 }}>
-          One price per material. Change it here and every product using it re-prices instantly.
-        </div>
-        <Btn kind="dark" onClick={() => setEditing({ kind: "material", unit: "each", unitPrice: "" })}><Plus size={13} />New material</Btn>
+        <div style={{ fontSize: 13.5, color: C.gray, flex: "1 1 260px" }}>One price for each material and labor rate. Change it here and every product that uses it updates.</div>
+        <Btn kind="dark" onClick={() => setEditing({ kind: "material", unit: "each", unitPrice: "" })}><Plus size={13} />Add one</Btn>
       </div>
-
-      {!costing.inputs.length && <Empty>Nothing yet. Add the raw materials, thread, and labor rates you buy.</Empty>}
-
-      {KINDS.map(({ key, label, Icon }) => {
+      {!costing.inputs.length && <div style={{ ...card, padding: 24, textAlign: "center", color: C.gray, fontSize: 14 }}>Nothing yet. Add the materials, thread and labor rates the shop pays for.</div>}
+      {KINDS.map(({ key, label: l, Icon }) => {
         const list = costing.inputs.filter((i) => i.kind === key);
         if (!list.length) return null;
         return (
           <div key={key} className="mb-4">
-            <div className="flex items-center gap-1.5 mb-2" style={{ fontSize: 11, fontWeight: 800, letterSpacing: 0.5, textTransform: "uppercase", color: C.gray }}>
-              <Icon size={13} />{label}
+            <div className="flex items-center gap-1.5 mb-2" style={label}><Icon size={13} />{l}</div>
+            <div style={{ ...card, overflow: "hidden" }}>
+              {list.map((i, n) => {
+                const used = costing.usageOf(i.id);
+                return (
+                  <button key={i.id} onClick={() => setEditing(i)} className="w-full flex items-center gap-3 px-4 py-3 text-left"
+                    style={{ background: "transparent", border: "none", borderTop: n ? `1px solid ${C.line}` : "none", cursor: "pointer", color: C.ink }}>
+                    <span className="min-w-0 flex-1">
+                      <span style={{ fontSize: 14, fontWeight: 600 }}>{i.name}</span>
+                      {i.vendor && <span style={{ fontSize: 12.5, color: C.gray }}> · {i.vendor}</span>}
+                      <span style={{ display: "block", fontSize: 12, color: C.gray }}>
+                        {used ? `Used in ${used} product${used === 1 ? "" : "s"}` : "Not used yet"}{i.priceUpdatedAt ? ` · price set ${stamp(i.priceUpdatedAt)}` : ""}
+                      </span>
+                    </span>
+                    <span style={{ fontFamily: "ui-monospace,monospace", fontWeight: 800, fontSize: 15 }}>{usd(i.unitPrice)}</span>
+                    <span style={{ fontSize: 12.5, color: C.gray, minWidth: 44 }}>per {i.unit}</span>
+                  </button>
+                );
+              })}
             </div>
-            {list.map((i) => {
-              const used = costing.usageOf(i.id);
-              return (
-                <button key={i.id} onClick={() => setEditing(i)} className="w-full flex items-center gap-3 px-4 py-2.5 rounded mb-1.5 text-left card-pop"
-                  style={{ background: C.surface, border: `1px solid ${C.line}`, cursor: "pointer" }}>
-                  <span className="min-w-0 flex-1">
-                    <span style={{ fontSize: 13.5, fontWeight: 600 }}>{i.name}</span>
-                    {i.vendor && <span style={{ fontSize: 12, color: C.gray }}> · {i.vendor}</span>}
-                    <div style={{ fontSize: 11.5, color: C.gray }}>
-                      {used ? `Used on ${used} product${used === 1 ? "" : "s"}` : "Not used yet"}
-                      {i.priceUpdatedAt ? ` · priced ${stamp(i.priceUpdatedAt)}` : ""}
-                    </div>
-                  </span>
-                  <span style={{ fontFamily: "ui-monospace,monospace", fontWeight: 800, fontSize: 14 }}>{usd(i.unitPrice)}</span>
-                  <span style={{ fontSize: 12, color: C.gray, width: 40 }}>/{i.unit}</span>
-                </button>
-              );
-            })}
           </div>
         );
       })}
-
       {editing && <InputEditor input={editing} costing={costing} onClose={() => setEditing(null)} />}
     </>
   );
@@ -673,88 +608,80 @@ function InputEditor({ input, costing, onClose }) {
     unitPrice: input.unitPrice ?? "", vendor: input.vendor || "", sku: input.sku || "", note: input.note || "",
   });
   const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState("");
   const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
   const used = input.id ? costing.usageOf(input.id) : 0;
   const priceChanged = input.id ? Number(f.unitPrice || 0) !== Number(input.unitPrice || 0) : true;
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
 
   const save = async () => {
     if (!f.name.trim() || saving) return;
-    setSaving(true);
-    try {
-      await costing.saveInput({ ...input, ...f, priceChanged });
-      onClose();
-    } finally {
-      setSaving(false);
-    }
+    setSaving(true); setErr("");
+    try { await costing.saveInput({ ...input, ...f, unitPrice: clamp0(f.unitPrice) || 0, priceChanged }); onClose(); }
+    catch (e) { setErr(`Couldn't save: ${e?.message || "try again"}`); }
+    finally { setSaving(false); }
+  };
+  const remove = async () => {
+    const msg = used
+      ? `Delete ${f.name || "this"}? ${used} product${used === 1 ? " uses" : "s use"} it, and ${used === 1 ? "its cost goes" : "their costs go"} down by what it adds. This can't be undone.`
+      : `Delete ${f.name || "this"}? This can't be undone.`;
+    if (!window.confirm(msg)) return;
+    try { await costing.deleteInput(input.id); onClose(); } catch (e) { setErr(`Couldn't delete: ${e?.message || "try again"}`); }
   };
 
-  const inp = { border: `1px solid ${C.line}`, background: C.surface, fontSize: 13, borderRadius: 6 };
-  const label = { fontSize: 10, fontWeight: 700, color: C.gray, textTransform: "uppercase", letterSpacing: 0.5, marginBottom: 4 };
-
+  const inp = { border: `1px solid ${C.line}`, background: C.surface, fontSize: 14, borderRadius: 8, color: C.ink };
   return (
-    <div style={{ position: "fixed", inset: 0, background: "rgba(20,28,38,0.45)", display: "flex", alignItems: "flex-start", justifyContent: "center", overflowY: "auto", zIndex: 90, padding: "24px 12px" }}>
-      <div onClick={(e) => e.stopPropagation()} style={{ width: 480, maxWidth: "96vw", background: C.concrete, borderRadius: 8, overflow: "hidden" }}>
+    <div data-cost-dialog onClick={onClose} style={{ position: "fixed", inset: 0, background: "rgba(20,28,38,0.45)", display: "flex", alignItems: "flex-start", justifyContent: "center", overflowY: "auto", zIndex: 90, padding: "24px 12px" }}>
+      <div role="dialog" aria-label={input.id ? "Edit price" : "Add a price"} onClick={(e) => e.stopPropagation()} style={{ width: 480, maxWidth: "96vw", background: C.concrete, borderRadius: 12, overflow: "hidden" }}>
         <div className="flex items-center gap-2 px-4 py-3 font-bold" style={{ background: C.fill, color: "#fff" }}>
-          {input.id ? "Edit" : "New"} {f.kind === "labor" ? "labor rate" : f.kind === "other" ? "cost" : "material"}
+          <span className="flex-1">{input.id ? "Edit" : "Add"} {f.kind === "labor" ? "a labor rate" : f.kind === "other" ? "a cost" : "a material"}</span>
+          <button onClick={onClose} aria-label="Close" style={{ background: "none", border: "none", color: "#fff", cursor: "pointer", display: "inline-flex" }}><X size={16} /></button>
         </div>
         <div className="p-4">
-          <div className="mb-3">
-            <div style={label}>Type</div>
-            <div className="flex" style={{ border: `1px solid ${C.line}`, borderRadius: 6, overflow: "hidden", width: "fit-content" }}>
-              {KINDS.map(({ key, label: lbl, Icon }) => (
-                <button key={key} onClick={() => set("kind", key)} className="flex items-center gap-1.5 px-3 py-2"
-                  style={f.kind === key ? { background: C.fill, color: "#fff" } : { background: C.surface, color: C.inkSoft }}>
-                  <Icon size={13} /><span style={{ fontSize: 12, fontWeight: 700 }}>{lbl}</span>
-                </button>
-              ))}
-            </div>
+          <div className="flex mb-3" style={{ border: `1px solid ${C.line}`, borderRadius: 999, overflow: "hidden", width: "fit-content" }}>
+            {KINDS.map(({ key, label: l, Icon }) => (
+              <button key={key} onClick={() => set("kind", key)} className="flex items-center gap-1.5 px-3 py-2" aria-pressed={f.kind === key}
+                style={{ border: "none", cursor: "pointer", background: f.kind === key ? C.fill : C.surface, color: f.kind === key ? "#fff" : C.inkSoft }}>
+                <Icon size={13} /><span style={{ fontSize: 12.5, fontWeight: 700 }}>{l}</span>
+              </button>
+            ))}
           </div>
-
           <div className="mb-3">
-            <div style={label}>Name *</div>
-            <input autoFocus value={f.name} onChange={(e) => set("name", e.target.value)} placeholder={f.kind === "labor" ? "e.g. Sewing labor" : "e.g. Black thread"} className="w-full px-2 py-2 outline-none" style={inp} />
+            <div style={{ ...label, marginBottom: 4 }}>Name</div>
+            <input autoFocus value={f.name} onChange={(e) => set("name", e.target.value)} onKeyDown={(e) => e.key === "Enter" && save()} placeholder={f.kind === "labor" ? "e.g. Sewing labor" : "e.g. Black thread"} aria-label="Name" className="w-full px-3 py-2 outline-none" style={inp} />
           </div>
-
           <div className="flex gap-3 mb-3 flex-wrap">
-            <div style={{ flex: "1 1 120px" }}>
-              <div style={label}>Price</div>
-              <input type="number" step="any" value={f.unitPrice} onChange={(e) => set("unitPrice", e.target.value)} placeholder="0.00" className="w-full px-2 py-2 outline-none" style={inp} />
+            <div style={{ flex: "1 1 110px" }}>
+              <div style={{ ...label, marginBottom: 4 }}>Price</div>
+              <input type="number" inputMode="decimal" step="any" min="0" value={f.unitPrice} onChange={(e) => set("unitPrice", e.target.value)} onKeyDown={(e) => e.key === "Enter" && save()} placeholder="0.00" aria-label="Price" className="w-full px-3 py-2 outline-none" style={inp} />
             </div>
-            <div style={{ flex: "1 1 100px" }}>
-              <div style={label}>Per</div>
-              <input value={f.unit} onChange={(e) => set("unit", e.target.value)} placeholder={f.kind === "labor" ? "hr" : "ft, yd, each"} className="w-full px-2 py-2 outline-none" style={inp} />
+            <div style={{ flex: "1 1 90px" }}>
+              <div style={{ ...label, marginBottom: 4 }}>Per</div>
+              <input value={f.unit} onChange={(e) => set("unit", e.target.value)} placeholder={f.kind === "labor" ? "hr" : "ft, yd, each"} aria-label="Per" className="w-full px-3 py-2 outline-none" style={inp} />
             </div>
             <div style={{ flex: "1 1 140px" }}>
-              <div style={label}>Vendor</div>
-              <input value={f.vendor} onChange={(e) => set("vendor", e.target.value)} placeholder="Where you buy it" className="w-full px-2 py-2 outline-none" style={inp} />
+              <div style={{ ...label, marginBottom: 4 }}>Vendor</div>
+              <input value={f.vendor} onChange={(e) => set("vendor", e.target.value)} placeholder="Where it's bought" aria-label="Vendor" className="w-full px-3 py-2 outline-none" style={inp} />
             </div>
           </div>
-
           {input.id && priceChanged && used > 0 && (
-            <div className="mb-3" style={{ border: `1px solid ${C.high}`, background: C.highBg, borderRadius: 6, padding: "8px 10px", fontSize: 12.5, color: C.inkSoft }}>
-              This re-prices <b>{used} product{used === 1 ? "" : "s"}</b> using it.
+            <div className="mb-3" style={{ border: `1px solid ${C.high}`, background: C.highBg, borderRadius: 8, padding: "8px 10px", fontSize: 13, color: C.inkSoft }}>
+              This changes the cost of <b>{used} product{used === 1 ? "" : "s"}</b>.
             </div>
           )}
-
           <div className="mb-4">
-            <div style={label}>Notes</div>
-            <textarea value={f.note} onChange={(e) => set("note", e.target.value)} rows={2} className="w-full px-2 py-2 outline-none" style={{ ...inp, resize: "vertical" }} />
+            <div style={{ ...label, marginBottom: 4 }}>Notes</div>
+            <textarea value={f.note} onChange={(e) => set("note", e.target.value)} rows={2} aria-label="Notes" className="w-full px-3 py-2 outline-none" style={{ ...inp, resize: "vertical" }} />
           </div>
-
+          {err && <div className="mb-3" style={{ color: C.rush, fontWeight: 700, fontSize: 13 }}>{err}</div>}
           <div className="flex gap-2">
             <Btn kind="dark" onClick={save} disabled={!f.name.trim() || saving}><Check size={14} />{saving ? "Saving…" : "Save"}</Btn>
             <Btn onClick={onClose}>Cancel</Btn>
-            {input.id && (
-              <span className="ml-auto">
-                <Btn onClick={async () => {
-                  const msg = used
-                    ? `Delete ${f.name || "this"}? ${used} product${used === 1 ? " uses" : "s use"} it, and ${used === 1 ? "its cost" : "their costs"} will drop by what it adds. This can't be undone.`
-                    : `Delete ${f.name || "this"}? This can't be undone.`;
-                  if (!window.confirm(msg)) return;
-                  await costing.deleteInput(input.id); onClose();
-                }}><Trash2 size={13} />Delete</Btn>
-              </span>
-            )}
+            {input.id && <span className="ml-auto"><Btn onClick={remove}><Trash2 size={13} />Delete</Btn></span>}
           </div>
         </div>
       </div>

@@ -144,11 +144,12 @@ export function useCosting(enabled) {
     pricingReady: data.pricingReady,
     setPricing,
     saveSettings,
-    saveInput: act((p) => db.saveCostInput(p)),
+    saveInput: act((p) => db.saveCostInput({ ...p, unitPrice: Math.max(0, Number(p.unitPrice) || 0) })),
     deleteInput: act((id) => db.deleteCostInput(id)),
     ensureProduct: act((name) => db.ensureProductCost(name)),
-    setSellPrice: act((id, v) => db.setProductSellPrice(id, v)),
-    saveLine: act((l) => db.saveCostLine(l)),
+    // (a price, a quantity or a material's price is never below nothing)
+    setSellPrice: act((id, v) => db.setProductSellPrice(id, v === "" || v == null ? null : Math.max(0, Number(v)))),
+    saveLine: act((l) => db.saveCostLine({ ...l, qty: Math.max(0, Number(l.qty) || 0) })),
     deleteLine: act((id) => db.deleteCostLine(id)),
   };
 }
